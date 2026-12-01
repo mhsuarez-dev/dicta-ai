@@ -117,7 +117,10 @@ function applyIdentity(identity) {
   run("git", ["config", "--local", "ai-dev.expectedName", identity.name]);
   run("git", ["config", "--local", "ai-dev.expectedEmail", identity.email]);
   if (identity.source === "gh") {
-    run("gh", ["auth", "setup-git"]);
+    const existingHelper = run("git", ["config", "--get", "credential.https://github.com.helper"]);
+    if (existingHelper.status !== 0 || !existingHelper.stdout.trim()) {
+      run("gh", ["auth", "setup-git"]);
+    }
   }
 }
 
