@@ -1,0 +1,35 @@
+# Secretos y entorno (jamás comitear)
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.pem
+*.key
+*.p12
+
+# Candado temporal ai-dev
+.ai-dev-lock-tests
+
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+
+# Modelos locales pesados descargados (no versionar en repo)
+*.bin
+*.gguf
+*.onnx
+*.tflite
+
+# Sistema operativo
+.DS_Store
+Thumbs.db

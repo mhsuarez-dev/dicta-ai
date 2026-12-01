@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- HTTPS estricto siempre (PRD § 8 / RF-4): prohíbe tráfico HTTP en claro en todos los dominios -->
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

@@ -1,0 +1,16 @@
+{
+  "ai-dev-guard": {
+    "PreToolUse": [
+      {
+        "matcher": ".*(read|view|write|edit|replace|create_file|patch|command|shell|bash|terminal).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./.agents/scripts/guard-pretool.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
