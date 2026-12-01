@@ -16,13 +16,14 @@
 - `2026-12-01` Botón flotante por toque iniciar/detener, inserción en cursor (fallback portapapeles con borrado), bloqueo de campos contraseña/PIN, sin inyectar si cambia de app (`RF-1`, `RF-6`).
 - `2026-12-01` Tope 5 min por grabación con aviso previo; pulido acotado (puntuación/muletillas sin traducir); historial guarda solo el texto final (`UUID`, Local-First, sin cifrado BD en v1) y claves BYOK en Keystore (`RF-5`, `RF-7`).
 - `2026-12-01` Stack elegido (58/60): Kotlin `2.3.21` + AGP `8.13.2` + `compileSdk 36` + Jetpack Compose BOM `2026.03.01` (tema Material 3 neutro en `DictaTheme.kt`) + módulo `:core` JVM puro con JUnit 5 `5.14.5`.
+- `2026-12-01` Spike STT: `sherpa-onnx` (Apache-2.0, AAR ARM64) con Whisper `tiny`/`base`/`small` (MIT) por defecto y Moonshine opcional avisando su licencia comunitaria en español; formato PCM 16 kHz mono 16-bit. Captura efímera en `cacheDir/ephemeral_audio/` con aviso a los `4:30`, tope `5:00`, mínimo `500 ms`, `>= 20 MiB` libres y reintento ante fallo del transcriptor (borrado en éxito, `discardPending`, `onStop` y `purgeOrphans`).
 
 ## Estado del Backlog
 
 | Bloque / Feature | Estado (`pendiente` / `en curso` / `hecho y probado` / `reabierta`) | Documento / Evidencia |
 | :--- | :--- | :--- |
 | Bloque 1 — Esqueleto Android + núcleo `:core` + historial Local-First + arnés | hecho y probado | `:core:test` + `:app:testDebugUnitTest` + `:app:assembleDebug` + `:app:lintDebug` |
-| Bloque 2 — Captura efímera (5 min) + catálogo STT 100% local | pendiente | `docs/PRD.md` § 5 |
+| Bloque 2 — Captura efímera (5 min) + catálogo STT 100% local | en curso (2A captura efímera hecho y probado; 2B catálogo + STT pendiente) | `tasks/captura-efimera.md` (`e9804e6` / `d9c23c0`) |
 | Bloque 3 — Botón flotante + Accesibilidad (cursor, sin contraseñas, Gboard) + historial | pendiente | `docs/PRD.md` § 5 |
 | Bloque 4 — Catálogo mini-LLM local (pulido acotado secuencial) | pendiente | `docs/PRD.md` § 5 |
 | Bloque 5 — Conectores BYOK solo pulido LLM (HTTPS estricto + Keystore) | pendiente | `docs/PRD.md` § 5 |
@@ -31,11 +32,12 @@
 
 - `[sin efecto visible]` Arranque documental (`docs/PRD.md`, `AGENTS.md`, `MEMORY.md`, 5 agentes en `.agents/agents/`).
 - `[feature]` Esqueleto mínimo funcional Android (`:app` + `:core` JVM puro, `allowBackup=false`, HTTPS estricto, tests en verde y arnés determinista `.agents/scripts/` + hooks Git + `.agents/hooks.json`).
+- `[feature]` Bloque 2A: captura de audio efímera PCM 16 kHz (`AudioCaptureController` en `:core`, `FileEphemeralAudioStore` + `AndroidAudioRecorder` + permiso `RECORD_AUDIO` + purga de huérfanos y panel de prueba en `:app`).
 
 ## Última Sesión y Próximos Pasos
 
-- **Última sesión** (`2026-12-01`): `/esqueleto` completado y verificado en verde (`:core:test` 1/1, `:app:testDebugUnitTest` 1/1, `:app:assembleDebug` 12 MB APK, `:app:lintDebug` 0 errores, arnés `.agents/hooks.json` + hooks Git verificados).
-- **Siguiente paso**: Hacer `push` inicial (si el usuario lo autoriza) o iniciar el Bloque 2 (captura de audio efímera + catálogo STT 100% local y spike) con `/trabajar`.
+- **Última sesión** (`2026-12-01`): Spike técnico STT (`sherpa-onnx` + Whisper/Moonshine) y **Bloque 2A (captura efímera)** completados y verificados en verde (14/14 tests `:core` + `:app`, `:app:lintDebug` 0 errores, `:app:assembleDebug` OK).
+- **Siguiente paso**: Ejecutar `/revisar` sobre Bloque 2A o continuar con **Bloque 2B** (manifiesto embebido SHA-256 + descarga de catálogo STT + integración `sherpa-onnx` offline) vía `/trabajar`.
 
 ## Pendientes de Control
 

@@ -70,7 +70,7 @@
 
 ## 9. Preguntas Abiertas
 
-- `PENDIENTE`: resultados de los 2 spikes técnicos en `/trabajar`.
+- `PARCIAL` (Spike 1 STT): verificado `sherpa-onnx` (Apache-2.0, AAR ARM64), Whisper `tiny`/`base`/`small` (MIT, 150–850 MB RAM), descargas anónimas HTTPS y formato PCM 16 kHz mono 16-bit; Moonshine español usa *Moonshine AI Community License* (< \$1M/año, opcional con aviso). `PENDIENTE`: benchmark físico de velocidad (`≤ 1.5x` en 4 GB RAM, Bloque 2B) y Spike 2 (`AccessibilityService`, Bloque 3).
 
 ## 10. Hitos Previstos
 
@@ -82,5 +82,6 @@
 | Fecha | Versión | Cambio | Motivo |
 | :--- | :--- | :--- | :--- |
 | 2026-12-01 | 0.1.0 | Arranque (`RF-1`..`RF-8`) + esqueleto Kotlin/Compose/`:core` | `/arrancar` + `/esqueleto` |
+| 2026-12-01 | 0.1.0 | Spike STT (`sherpa-onnx` + Whisper/Moonshine) + Bloque 2A captura efímera con reintento controlado | `/trabajar` (`tasks/captura-efimera.md`) |
 
 - **Aprendizajes**: *(sin incidencias registradas todavía; ver reglas globales en `~/.ai-dev/APRENDIZAJES.md`).*
