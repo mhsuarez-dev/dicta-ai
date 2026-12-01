@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <!-- Seguridad base (PRD § 8): allowBackup=false evita respaldo en Google Drive; networkSecurityConfig exige HTTPS estricto -->
     <application
         android:allowBackup="false"
