@@ -1,6 +1,6 @@
 # PRD — dicta-ai
 
-- **Versión**: 0.1.0 · **Fase**: pre-alfa · **Última actualización**: 2026-12-01
+- **Versión**: 0.2.0 · **Fase**: pre-alfa · **Última actualización**: 2026-12-02
 - **Origen**: entrevista inicial + revisión fresca (`RF-1`..`RF-8` resueltos)
 
 > **Documento vivo (tope ~110 líneas)**: Base macro del proyecto y fuente autoritativa de versión/fase. Solo decisiones caras de revertir; el detalle `Intent → Spec → Plan` de cada funcionalidad vive en `tasks/<feature>.md`.
@@ -74,7 +74,7 @@
 
 ## 10. Hitos Previstos
 
-- **Hito v0.2.0 (Base + STT Offline)** — *Bloques*: 1–2 · *Criterio*: transcribe offline en español/inglés (`≤ 1.2 GB` RAM, `≤ 1.5x`) y guarda historial Local-First · *Estado*: en curso.
+- **Hito v0.2.0 (Base + STT Offline)** — *Bloques*: 1–2 · *Criterio*: transcribe offline en español/inglés (`≤ 1.2 GB` RAM, `≤ 1.5x`) y guarda historial Local-First · *Estado*: completado (código y auditoría `APROBADO`; benchmark físico en 4 GB pendiente de prueba en dispositivo).
 - **Hito v0.5.0 (Dictado Global + Pulido Local y BYOK — v1)** — *Bloques*: 3–5 · *Criterio*: botón flotante junto a Gboard + catálogo STT/mini-LLM + pulido BYOK HTTPS cifrado · *Estado*: previsto.
 
 ## 11. Changelog Mínimo y Aprendizajes
@@ -84,6 +84,6 @@
 | 2026-12-01 | 0.1.0 | Arranque (`RF-1`..`RF-8`) + esqueleto Kotlin/Compose/`:core` | `/arrancar` + `/esqueleto` |
 | 2026-12-01 | 0.1.0 | Spike STT (`sherpa-onnx` + Whisper/Moonshine) + Bloque 2A captura efímera con reintento controlado | `/trabajar` (`tasks/captura-efimera.md`) |
 | 2026-12-01 | 0.1.0 | Bloque 2B catálogo STT local con manifiesto embebido SHA-256, descarga HTTPS estricta y extracción `.tar.bz2` segura | `/trabajar` (`tasks/catalogo-stt-local.md`) |
-| 2026-12-02 | 0.1.0 | Bloque 2C motor `sherpa-onnx-2.0.3.aar` (`arm64-v8a`, SHA-256), transcripción offline en chunks `≤ 30 s` (Whisper + Moonshine v2) e historial JSON atómico | `/trabajar` (`tasks/transcripcion-offline-stt.md`) |
+| 2026-12-02 | 0.2.0 | Cierre Hito `v0.2.0`: Bloque 2C motor `sherpa-onnx-2.0.3.aar` (`arm64-v8a`, SHA-256), transcripción offline en chunks `≤ 30 s` (Whisper + Moonshine v2) e historial JSON atómico (`APROBADO`, `60/60` tests) | `/trabajar` + `/revisar` (`tasks/transcripcion-offline-stt.md`) |
 
 - **Aprendizajes**: *(sin incidencias registradas todavía; ver reglas globales en `~/.ai-dev/APRENDIZAJES.md`).*
