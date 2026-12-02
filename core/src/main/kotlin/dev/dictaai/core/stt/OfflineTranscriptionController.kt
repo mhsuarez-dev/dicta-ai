@@ -54,7 +54,6 @@ class OfflineTranscriptionController(
                 } else {
                     transcribing = true
                     cancelRequested.set(false)
-                    pendingUnload.set(false)
                     false
                 }
             }
@@ -78,6 +77,9 @@ class OfflineTranscriptionController(
             }
         } finally {
             operationLock.unlock()
+            if (pendingUnload.get()) {
+                unloadEngine()
+            }
         }
     }
 
@@ -272,6 +274,9 @@ class OfflineTranscriptionController(
                 engineLoaded = false
             }
             operationLock.unlock()
+            if (pendingUnload.get()) {
+                unloadEngine()
+            }
         }
     }
 
