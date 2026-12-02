@@ -12,6 +12,11 @@ import dev.dictaai.core.stt.SttModelSpec
 import java.io.File
 import java.util.Locale
 
+interface SherpaRecognizerHandle {
+    fun decode(samples: FloatArray, sampleRateHz: Int): String
+    fun release()
+}
+
 data class SherpaModelPaths(
     val family: SttEngineFamily,
     val encoderPath: String,
@@ -27,13 +32,13 @@ object SherpaModelPathResolver {
         languageCode: String,
     ): SherpaModelPaths {
         if (!modelDir.isDirectory) {
-            throw IllegalStateException("Directorio de modelo inválido: ${modelDir.absolutePath}")
+            throw IllegalStateException("Directorio de modelo inválido para ${spec.id}")
         }
 
         for (requiredName in spec.requiredFiles.keys) {
             val file = File(modelDir, requiredName)
             if (!file.exists() || !file.isFile) {
-                throw IllegalStateException("Falta archivo requerido '$requiredName' en ${modelDir.absolutePath}")
+                throw IllegalStateException("Falta archivo requerido '$requiredName' para modelo ${spec.id}")
             }
         }
 
@@ -78,9 +83,74 @@ object SherpaModelPathResolver {
     }
 }
 
-class SherpaOnnxSttEngine : SttEnginePort {
+private const val SHERPA_SAMPLE_RATE_HZ = 16_000
+private const val SHERPA_FEATURE_DIM = 80
+private const val SHERPA_NUM_THREADS = 2
+
+private fun createNativeRecognizer(paths: SherpaModelPaths): SherpaRecognizerHandle {
+    val modelConfig = when (paths.family) {
+        SttEngineFamily.WHISPER -> OfflineModelConfig(
+            whisper = OfflineWhisperModelConfig(
+                encoder = paths.encoderPath,
+                decoder = paths.decoderPath,
+                language = paths.whisperLanguage,
+                task = "transcribe",
+            ),
+            tokens = paths.tokensPath,
+            numThreads = SHERPA_NUM_THREADS,
+            debug = false,
+            provider = "cpu",
+        )
+
+        SttEngineFamily.MOONSHINE -> OfflineModelConfig(
+            moonshine = OfflineMoonshineModelConfig(
+                encoder = paths.encoderPath,
+                mergedDecoder = paths.decoderPath,
+            ),
+            tokens = paths.tokensPath,
+            numThreads = SHERPA_NUM_THREADS,
+            debug = false,
+            provider = "cpu",
+        )
+    }
+
+    val config = OfflineRecognizerConfig(
+        featConfig = FeatureConfig(
+            sampleRate = SHERPA_SAMPLE_RATE_HZ,
+            featureDim = SHERPA_FEATURE_DIM,
+        ),
+        modelConfig = modelConfig,
+        decodingMethod = "greedy_search",
+    )
+
+    val nativeRecognizer = OfflineRecognizer(
+        assetManager = null,
+        config = config,
+    )
+
+    return object : SherpaRecognizerHandle {
+        override fun decode(samples: FloatArray, sampleRateHz: Int): String {
+            val stream = nativeRecognizer.createStream()
+            return try {
+                stream.acceptWaveform(samples, sampleRateHz)
+                nativeRecognizer.decode(stream)
+                nativeRecognizer.getResult(stream).text
+            } finally {
+                stream.release()
+            }
+        }
+
+        override fun release() {
+            nativeRecognizer.release()
+        }
+    }
+}
+
+class SherpaOnnxSttEngine(
+    private val recognizerFactory: (SherpaModelPaths) -> SherpaRecognizerHandle = ::createNativeRecognizer,
+) : SttEnginePort {
     private val lock = Any()
-    private var recognizer: OfflineRecognizer? = null
+    private var recognizer: SherpaRecognizerHandle? = null
     private var loadedModelId: String? = null
     private var loadedLanguageCode: String? = null
 
@@ -95,45 +165,7 @@ class SherpaOnnxSttEngine : SttEnginePort {
             // Garantiza máximo 1 modelo cargado simultáneamente en RAM.
             releaseLocked()
 
-            val modelConfig = when (resolved.family) {
-                SttEngineFamily.WHISPER -> OfflineModelConfig(
-                    whisper = OfflineWhisperModelConfig(
-                        encoder = resolved.encoderPath,
-                        decoder = resolved.decoderPath,
-                        language = resolved.whisperLanguage,
-                        task = "transcribe",
-                    ),
-                    tokens = resolved.tokensPath,
-                    numThreads = DEFAULT_NUM_THREADS,
-                    debug = false,
-                    provider = "cpu",
-                )
-
-                SttEngineFamily.MOONSHINE -> OfflineModelConfig(
-                    moonshine = OfflineMoonshineModelConfig(
-                        encoder = resolved.encoderPath,
-                        mergedDecoder = resolved.decoderPath,
-                    ),
-                    tokens = resolved.tokensPath,
-                    numThreads = DEFAULT_NUM_THREADS,
-                    debug = false,
-                    provider = "cpu",
-                )
-            }
-
-            val config = OfflineRecognizerConfig(
-                featConfig = FeatureConfig(
-                    sampleRate = SAMPLE_RATE_HZ,
-                    featureDim = FEATURE_DIM,
-                ),
-                modelConfig = modelConfig,
-                decodingMethod = "greedy_search",
-            )
-
-            recognizer = OfflineRecognizer(
-                assetManager = null,
-                config = config,
-            )
+            recognizer = recognizerFactory(resolved)
             loadedModelId = spec.id
             loadedLanguageCode = cacheLangKey
         }
@@ -143,14 +175,7 @@ class SherpaOnnxSttEngine : SttEnginePort {
         synchronized(lock) {
             if (samples.isEmpty()) return ""
             val active = recognizer ?: throw IllegalStateException("Motor sherpa-onnx no cargado")
-            val stream = active.createStream()
-            return try {
-                stream.acceptWaveform(samples, sampleRateHz)
-                active.decode(stream)
-                active.getResult(stream).text
-            } finally {
-                stream.release()
-            }
+            return active.decode(samples, sampleRateHz)
         }
     }
 
@@ -165,11 +190,5 @@ class SherpaOnnxSttEngine : SttEnginePort {
         recognizer = null
         loadedModelId = null
         loadedLanguageCode = null
-    }
-
-    private companion object {
-        const val SAMPLE_RATE_HZ = 16_000
-        const val FEATURE_DIM = 80
-        const val DEFAULT_NUM_THREADS = 2
     }
 }

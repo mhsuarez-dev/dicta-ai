@@ -389,9 +389,14 @@ private object DictationJsonCodec {
         }
 
         private fun skipWhitespace() {
-            while (pos < input.length && input[pos] in charArrayOf(' ', '\n', '\r', '\t')) {
+            while (pos < input.length && isWhitespaceChar(input[pos])) {
                 pos++
             }
+        }
+
+        private fun isWhitespaceChar(ch: Char): Boolean = when (ch) {
+            ' ', '\n', '\r', '\t' -> true
+            else -> false
         }
 
         private fun peek(): Char {

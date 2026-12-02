@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -68,9 +70,11 @@ import dev.dictaai.stt.SafeTarBz2Extractor
 import dev.dictaai.stt.SherpaOnnxSttEngine
 import dev.dictaai.ui.theme.DictaTheme
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -222,16 +226,21 @@ private object SttCatalogHolder {
         }
     }
 
-    fun selectActiveModel(modelId: String, beforeChange: () -> Boolean) {
+    fun selectActiveModel(
+        modelId: String,
+        transcriptionController: OfflineTranscriptionController,
+    ) {
         val current = controller ?: return
         controlExecutor.execute {
-            if (!beforeChange()) {
+            val result = transcriptionController.withEngineUnloaded {
+                current.selectActiveModel(modelId)
+            }
+            if (result == null) {
                 _uiState.update {
-                    it.copy(catalogMessage = "Espera o cancela la transcripción antes de cambiar de modelo.")
+                    it.copy(catalogMessage = "Espera a que termine la transcripción actual.")
                 }
                 return@execute
             }
-            val result = current.selectActiveModel(modelId)
             val updatedSnapshot = current.snapshot()
             val message = when (result) {
                 is SelectModelResult.Selected -> "Modelo activo: ${result.modelId}"
@@ -249,16 +258,21 @@ private object SttCatalogHolder {
         }
     }
 
-    fun deleteModel(modelId: String, beforeDelete: () -> Boolean) {
+    fun deleteModel(
+        modelId: String,
+        transcriptionController: OfflineTranscriptionController,
+    ) {
         val current = controller ?: return
         controlExecutor.execute {
-            if (!beforeDelete()) {
+            val result = transcriptionController.withEngineUnloaded {
+                current.deleteModel(modelId)
+            }
+            if (result == null) {
                 _uiState.update {
-                    it.copy(catalogMessage = "Espera o cancela la transcripción antes de borrar un modelo.")
+                    it.copy(catalogMessage = "Espera a que termine la transcripción actual.")
                 }
                 return@execute
             }
-            val result = current.deleteModel(modelId)
             val updatedSnapshot = current.snapshot()
             val message = when (result) {
                 is DeleteModelResult.Deleted -> "Modelo ${result.modelId} eliminado."
@@ -277,75 +291,315 @@ private object SttCatalogHolder {
     }
 }
 
-class MainActivity : ComponentActivity() {
+private object DictaSessionHolder {
+    private val initLock = Any()
     private val transcriptionExecutor = Executors.newSingleThreadExecutor()
-    private val mainUiState = MutableStateFlow(DictaMainUiState())
+    private val historyExecutor = Executors.newSingleThreadExecutor()
+    private val historyReady = CountDownLatch(1)
 
-    private lateinit var historyRepository: DictationHistoryRepository
+    @Volatile
+    private var initialized = false
+
+    @Volatile
+    private var historyRepositoryInstance: FileDictationHistoryRepository? = null
+
+    private val historyRepositoryProxy = object : DictationHistoryRepository {
+        private fun awaitRepo(): FileDictationHistoryRepository {
+            historyReady.await()
+            return checkNotNull(historyRepositoryInstance)
+        }
+
+        override fun save(entry: DictationEntry): DictationEntry = awaitRepo().save(entry)
+        override fun listAll(): List<DictationEntry> = awaitRepo().listAll()
+        override fun deleteById(id: String): Boolean = awaitRepo().deleteById(id)
+        override fun clearAll() = awaitRepo().clearAll()
+    }
+
     private lateinit var audioStore: FileEphemeralAudioStore
     private lateinit var captureController: AudioCaptureController
     private lateinit var transcriptionController: OfflineTranscriptionController
     private val sttEngine = SherpaOnnxSttEngine()
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        SttCatalogHolder.ensureInitialized(applicationContext.filesDir)
+    private val _uiState = MutableStateFlow(DictaMainUiState())
+    val uiState: StateFlow<DictaMainUiState> = _uiState.asStateFlow()
 
-        historyRepository = FileDictationHistoryRepository(applicationContext.filesDir)
-        audioStore = FileEphemeralAudioStore(cacheDir)
-        audioStore.purgeOrphans()
+    fun ensureInitialized(context: Context) {
+        if (initialized) return
+        synchronized(initLock) {
+            if (initialized) return
+            val appContext = context.applicationContext
+            SttCatalogHolder.ensureInitialized(appContext.filesDir)
 
-        val recorder = AndroidAudioRecorder(
-            context = applicationContext,
-            onAudioFocusLost = {
-                runOnUiThread {
-                    val updated = captureController.onAudioFocusLost()
-                    mainUiState.update { state ->
-                        state.copy(
-                            captureState = updated,
-                            statusNote = if (updated !is CaptureState.Recording) null else state.statusNote,
-                        )
+            audioStore = FileEphemeralAudioStore(appContext.cacheDir)
+            val mainHandler = Handler(Looper.getMainLooper())
+            val recorder = AndroidAudioRecorder(
+                context = appContext,
+                onAudioFocusLost = {
+                    mainHandler.post {
+                        val updated = captureController.onAudioFocusLost()
+                        _uiState.update { state ->
+                            state.copy(
+                                captureState = updated,
+                                statusNote = if (updated !is CaptureState.Recording) null else state.statusNote,
+                            )
+                        }
                     }
-                }
-            },
-            onError = { err ->
-                runOnUiThread {
-                    val updated = captureController.onRecorderError(err)
-                    mainUiState.update { state ->
-                        state.copy(
-                            captureState = updated,
-                            statusNote = if (updated is CaptureState.Failed) {
-                                "Error de captura: ${updated.error}"
-                            } else {
-                                state.statusNote
-                            },
-                        )
+                },
+                onError = { err ->
+                    mainHandler.post {
+                        val updated = captureController.onRecorderError(err)
+                        _uiState.update { state ->
+                            state.copy(
+                                captureState = updated,
+                                statusNote = if (updated is CaptureState.Failed) {
+                                    "Error de captura: ${updated.error}"
+                                } else {
+                                    state.statusNote
+                                },
+                            )
+                        }
                     }
+                },
+            )
+            captureController = AudioCaptureController(audioStore, recorder)
+
+            val catalogController = checkNotNull(SttCatalogHolder.catalogController())
+            val modelLocator = checkNotNull(SttCatalogHolder.modelLocator())
+            transcriptionController = OfflineTranscriptionController(
+                captureController = captureController,
+                catalogController = catalogController,
+                modelLocator = modelLocator,
+                engine = sttEngine,
+                historyRepository = historyRepositoryProxy,
+            )
+
+            initialized = true
+
+            historyExecutor.execute {
+                if (captureController.state is CaptureState.Idle) {
+                    runCatching { audioStore.purgeOrphans() }
                 }
-            },
-        )
-        captureController = AudioCaptureController(audioStore, recorder)
+                val repo = FileDictationHistoryRepository(appContext.filesDir)
+                historyRepositoryInstance = repo
+                historyReady.countDown()
+                val entries = repo.listAll()
+                _uiState.update {
+                    it.copy(
+                        captureState = captureController.state,
+                        historyEntries = entries,
+                    )
+                }
+            }
+        }
+    }
 
-        val catalogController = checkNotNull(SttCatalogHolder.catalogController())
-        val modelLocator = checkNotNull(SttCatalogHolder.modelLocator())
-        transcriptionController = OfflineTranscriptionController(
-            captureController = captureController,
-            catalogController = catalogController,
-            modelLocator = modelLocator,
-            engine = sttEngine,
-            historyRepository = historyRepository,
-        )
-
-        mainUiState.update {
+    fun startCapture(hasPermission: Boolean) {
+        if (!initialized) return
+        if (_uiState.value.isTranscribing) {
+            _uiState.update {
+                it.copy(statusNote = "Espera a que termine la transcripción actual.")
+            }
+            return
+        }
+        val result = captureController.start(hasMicPermission = hasPermission)
+        val note = when (result) {
+            is CaptureStartResult.Started -> "Grabando (${result.audioId})"
+            CaptureStartResult.AlreadyRecording -> "Ya hay una grabación en curso"
+            CaptureStartResult.PendingAudioUnconsumed -> "Consume o descarta el audio pendiente"
+            is CaptureStartResult.Failed -> "Error al iniciar: ${result.error}"
+        }
+        _uiState.update {
             it.copy(
                 captureState = captureController.state,
-                historyEntries = historyRepository.listAll(),
+                statusNote = note,
+            )
+        }
+    }
+
+    fun stopCapture() {
+        if (!initialized) return
+        val updated = captureController.stop()
+        _uiState.update { state ->
+            state.copy(
+                captureState = updated,
+                statusNote = if (updated !is CaptureState.Recording) null else state.statusNote,
+            )
+        }
+    }
+
+    fun cancelCapture() {
+        if (!initialized) return
+        val updated = captureController.cancel()
+        _uiState.update {
+            it.copy(
+                captureState = updated,
+                statusNote = "Grabación cancelada y borrada",
+            )
+        }
+    }
+
+    fun tickCapture(elapsedMs: Long): CaptureState {
+        if (!initialized) return _uiState.value.captureState
+        val updated = captureController.onTick(elapsedMs)
+        _uiState.update { state ->
+            state.copy(
+                captureState = updated,
+                statusNote = if (updated !is CaptureState.Recording) null else state.statusNote,
+            )
+        }
+        return updated
+    }
+
+    fun selectLanguage(mode: SttLanguageMode) {
+        if (!initialized || _uiState.value.isTranscribing) return
+        _uiState.update { it.copy(languageMode = mode) }
+    }
+
+    fun startOfflineTranscription() {
+        if (!initialized) return
+        val currentState = _uiState.value
+        if (currentState.isTranscribing || captureController.state !is CaptureState.Completed) {
+            return
+        }
+        val selectedLanguage = currentState.languageMode
+        _uiState.update {
+            it.copy(
+                isTranscribing = true,
+                completedChunks = 0,
+                totalChunks = 0,
+                statusNote = "Transcribiendo offline...",
             )
         }
 
+        transcriptionExecutor.execute {
+            val outcome = transcriptionController.transcribePending(
+                languageMode = selectedLanguage,
+            ) { completed, total ->
+                _uiState.update {
+                    it.copy(
+                        completedChunks = completed,
+                        totalChunks = total,
+                    )
+                }
+            }
+            val updatedHistory = historyRepositoryProxy.listAll()
+            val updatedCapture = captureController.state
+            val message = formatTranscriptionOutcome(outcome)
+
+            _uiState.update {
+                it.copy(
+                    captureState = updatedCapture,
+                    isTranscribing = false,
+                    completedChunks = 0,
+                    totalChunks = 0,
+                    statusNote = message,
+                    historyEntries = updatedHistory,
+                )
+            }
+        }
+    }
+
+    fun cancelTranscription() {
+        if (!initialized) return
+        transcriptionController.cancelTranscription()
+        _uiState.update {
+            it.copy(statusNote = "Cancelando transcripción...")
+        }
+    }
+
+    fun discardPendingCapture() {
+        if (!initialized || _uiState.value.isTranscribing) return
+        val updated = captureController.discardPending()
+        _uiState.update {
+            it.copy(
+                captureState = updated,
+                statusNote = "Audio pendiente descartado",
+            )
+        }
+    }
+
+    fun deleteHistoryEntry(entryId: String) {
+        if (!initialized) return
+        historyExecutor.execute {
+            val deleted = historyRepositoryProxy.deleteById(entryId)
+            val updated = historyRepositoryProxy.listAll()
+            _uiState.update {
+                it.copy(
+                    historyEntries = updated,
+                    statusNote = if (deleted) "Dictado eliminado del historial" else it.statusNote,
+                )
+            }
+        }
+    }
+
+    fun clearHistory() {
+        if (!initialized) return
+        historyExecutor.execute {
+            historyRepositoryProxy.clearAll()
+            _uiState.update {
+                it.copy(
+                    historyEntries = emptyList(),
+                    statusNote = "Historial local limpiado",
+                )
+            }
+        }
+    }
+
+    fun selectActiveModel(modelId: String) {
+        if (!initialized) return
+        SttCatalogHolder.selectActiveModel(modelId, transcriptionController)
+    }
+
+    fun deleteModel(modelId: String) {
+        if (!initialized) return
+        SttCatalogHolder.deleteModel(modelId, transcriptionController)
+    }
+
+    fun setStatusNote(note: String) {
+        _uiState.update { it.copy(statusNote = note) }
+    }
+
+    fun unloadEngine() {
+        if (!initialized) return
+        transcriptionController.unloadEngine()
+    }
+
+    fun onActivityStop(isFinishing: Boolean) {
+        if (!initialized) return
+        val isTranscribing = _uiState.value.isTranscribing
+        when (val current = captureController.state) {
+            is CaptureState.Recording -> {
+                captureController.cancel()
+                _uiState.update { it.copy(statusNote = null) }
+            }
+            is CaptureState.Completed -> {
+                if (!isTranscribing && (current.stopReason != StopReason.AUDIO_FOCUS_LOST || isFinishing)) {
+                    captureController.discardPending()
+                    _uiState.update { it.copy(statusNote = null) }
+                }
+            }
+            else -> _uiState.update { it.copy(statusNote = null) }
+        }
+        _uiState.update { it.copy(captureState = captureController.state) }
+    }
+
+    fun onActivityFinishing() {
+        if (!initialized) return
+        captureController.cancel()
+        captureController.discardPending()
+        transcriptionController.cancelTranscription()
+        transcriptionController.unloadEngine()
+    }
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        DictaSessionHolder.ensureInitialized(applicationContext)
+
         setContent {
             val catalogUiState by SttCatalogHolder.uiState.collectAsState()
-            val uiState by mainUiState.collectAsState()
+            val uiState by DictaSessionHolder.uiState.collectAsState()
 
             DictaTheme {
                 DictaHomeScreen(
@@ -360,99 +614,37 @@ class MainActivity : ComponentActivity() {
                     catalogMessage = catalogUiState.catalogMessage,
                     pendingMeteredModelId = catalogUiState.pendingMeteredModelId,
                     onStartRequested = { hasPermission ->
-                        if (mainUiState.value.isTranscribing) {
-                            mainUiState.update {
-                                it.copy(statusNote = "Espera a que termine la transcripción actual.")
-                            }
-                        } else {
-                            val result = captureController.start(hasMicPermission = hasPermission)
-                            val note = when (result) {
-                                is CaptureStartResult.Started -> "Grabando (${result.audioId})"
-                                CaptureStartResult.AlreadyRecording -> "Ya hay una grabación en curso"
-                                CaptureStartResult.PendingAudioUnconsumed -> "Consume o descarta el audio pendiente"
-                                is CaptureStartResult.Failed -> "Error al iniciar: ${result.error}"
-                            }
-                            mainUiState.update {
-                                it.copy(
-                                    captureState = captureController.state,
-                                    statusNote = note,
-                                )
-                            }
-                        }
+                        DictaSessionHolder.startCapture(hasPermission)
                     },
                     onStop = {
-                        val updated = captureController.stop()
-                        mainUiState.update { state ->
-                            state.copy(
-                                captureState = updated,
-                                statusNote = if (updated !is CaptureState.Recording) null else state.statusNote,
-                            )
-                        }
+                        DictaSessionHolder.stopCapture()
                     },
                     onCancel = {
-                        val updated = captureController.cancel()
-                        mainUiState.update {
-                            it.copy(
-                                captureState = updated,
-                                statusNote = "Grabación cancelada y borrada",
-                            )
-                        }
+                        DictaSessionHolder.cancelCapture()
                     },
                     onTick = { elapsedMs ->
-                        val updated = captureController.onTick(elapsedMs)
-                        mainUiState.update { state ->
-                            state.copy(
-                                captureState = updated,
-                                statusNote = if (updated !is CaptureState.Recording) null else state.statusNote,
-                            )
-                        }
-                        updated
+                        DictaSessionHolder.tickCapture(elapsedMs)
                     },
                     onSelectLanguage = { mode ->
-                        if (!mainUiState.value.isTranscribing) {
-                            mainUiState.update { it.copy(languageMode = mode) }
-                        }
+                        DictaSessionHolder.selectLanguage(mode)
                     },
                     onTranscribePending = {
-                        startOfflineTranscription()
+                        DictaSessionHolder.startOfflineTranscription()
                     },
                     onCancelTranscription = {
-                        transcriptionController.cancelTranscription()
-                        mainUiState.update {
-                            it.copy(statusNote = "Cancelando transcripción...")
-                        }
+                        DictaSessionHolder.cancelTranscription()
                     },
                     onDiscardPending = {
-                        if (!mainUiState.value.isTranscribing) {
-                            val updated = captureController.discardPending()
-                            mainUiState.update {
-                                it.copy(
-                                    captureState = updated,
-                                    statusNote = "Audio pendiente descartado",
-                                )
-                            }
-                        }
+                        DictaSessionHolder.discardPendingCapture()
                     },
                     onCopyHistoryEntry = { entry ->
                         copyToClipboard(entry.finalText)
                     },
                     onDeleteHistoryEntry = { entryId ->
-                        historyRepository.deleteById(entryId)
-                        mainUiState.update {
-                            it.copy(
-                                historyEntries = historyRepository.listAll(),
-                                statusNote = "Dictado eliminado del historial",
-                            )
-                        }
+                        DictaSessionHolder.deleteHistoryEntry(entryId)
                     },
                     onClearHistory = {
-                        historyRepository.clearAll()
-                        mainUiState.update {
-                            it.copy(
-                                historyEntries = emptyList(),
-                                statusNote = "Historial local limpiado",
-                            )
-                        }
+                        DictaSessionHolder.clearHistory()
                     },
                     onDownloadModel = { modelId ->
                         SttCatalogHolder.requestDownload(
@@ -475,62 +667,11 @@ class MainActivity : ComponentActivity() {
                         SttCatalogHolder.cancelDownload()
                     },
                     onSelectActiveModel = { modelId ->
-                        if (!mainUiState.value.isTranscribing) {
-                            SttCatalogHolder.selectActiveModel(modelId) {
-                                transcriptionController.unloadEngine()
-                            }
-                        }
+                        DictaSessionHolder.selectActiveModel(modelId)
                     },
                     onDeleteModel = { modelId ->
-                        if (!mainUiState.value.isTranscribing) {
-                            SttCatalogHolder.deleteModel(modelId) {
-                                transcriptionController.unloadEngine()
-                            }
-                        }
+                        DictaSessionHolder.deleteModel(modelId)
                     },
-                )
-            }
-        }
-    }
-
-    private fun startOfflineTranscription() {
-        val currentState = mainUiState.value
-        if (currentState.isTranscribing || captureController.state !is CaptureState.Completed) {
-            return
-        }
-        val selectedLanguage = currentState.languageMode
-        mainUiState.update {
-            it.copy(
-                isTranscribing = true,
-                completedChunks = 0,
-                totalChunks = 0,
-                statusNote = "Transcribiendo offline...",
-            )
-        }
-
-        transcriptionExecutor.execute {
-            val outcome = transcriptionController.transcribePending(
-                languageMode = selectedLanguage,
-            ) { completed, total ->
-                mainUiState.update {
-                    it.copy(
-                        completedChunks = completed,
-                        totalChunks = total,
-                    )
-                }
-            }
-            val updatedHistory = historyRepository.listAll()
-            val updatedCapture = captureController.state
-            val message = formatTranscriptionOutcome(outcome)
-
-            mainUiState.update {
-                it.copy(
-                    captureState = updatedCapture,
-                    isTranscribing = false,
-                    completedChunks = 0,
-                    totalChunks = 0,
-                    statusNote = message,
-                    historyEntries = updatedHistory,
                 )
             }
         }
@@ -539,47 +680,27 @@ class MainActivity : ComponentActivity() {
     private fun copyToClipboard(text: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         clipboard?.setPrimaryClip(ClipData.newPlainText("dicta-ai", text))
-        mainUiState.update { it.copy(statusNote = "Texto copiado al portapapeles") }
+        DictaSessionHolder.setStatusNote("Texto copiado al portapapeles")
     }
 
     override fun onStop() {
         super.onStop()
-        val isTranscribing = mainUiState.value.isTranscribing
-        when (val current = captureController.state) {
-            is CaptureState.Recording -> {
-                captureController.cancel()
-                mainUiState.update { it.copy(statusNote = null) }
-            }
-            is CaptureState.Completed -> {
-                if (!isTranscribing && (current.stopReason != StopReason.AUDIO_FOCUS_LOST || isFinishing)) {
-                    captureController.discardPending()
-                    mainUiState.update { it.copy(statusNote = null) }
-                }
-            }
-            else -> mainUiState.update { it.copy(statusNote = null) }
+        if (!isChangingConfigurations) {
+            DictaSessionHolder.onActivityStop(isFinishing = isFinishing)
         }
-        mainUiState.update { it.copy(captureState = captureController.state) }
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_UI_HIDDEN && ::transcriptionController.isInitialized) {
-            transcriptionController.unloadEngine()
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            DictaSessionHolder.unloadEngine()
         }
     }
 
     override fun onDestroy() {
-        if (isFinishing && ::captureController.isInitialized) {
-            captureController.cancel()
-            captureController.discardPending()
+        if (isFinishing) {
+            DictaSessionHolder.onActivityFinishing()
         }
-        if (::transcriptionController.isInitialized) {
-            if (isFinishing) {
-                transcriptionController.cancelTranscription()
-            }
-            transcriptionController.unloadEngine()
-        }
-        transcriptionExecutor.shutdownNow()
         super.onDestroy()
     }
 }
@@ -1069,9 +1190,13 @@ private fun formatDuration(durationMs: Long): String {
     return String.format(Locale.US, "%02d:%02d", minutes, seconds)
 }
 
+private val TIMESTAMP_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("dd/MM HH:mm", Locale.getDefault())
+
 private fun formatTimestamp(epochMs: Long): String {
-    val formatter = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
-    return formatter.format(Date(epochMs))
+    return TIMESTAMP_FORMATTER.format(
+        Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()),
+    )
 }
 
 private fun formatCaptureState(state: CaptureState): String = when (state) {

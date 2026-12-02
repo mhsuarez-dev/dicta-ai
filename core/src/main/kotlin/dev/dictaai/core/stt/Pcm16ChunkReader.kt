@@ -30,7 +30,7 @@ object Pcm16ChunkReader {
         }
 
         val totalSamples = totalSamplesLong.toInt()
-        val totalChunks = (totalSamples + chunkSamples - 1) / chunkSamples
+        val totalChunks = ((totalSamples.toLong() + chunkSamples.toLong() - 1L) / chunkSamples.toLong()).toInt()
         val bufferSizeSamples = minOf(chunkSamples, totalSamples)
         val byteBuffer = ByteArray(bufferSizeSamples * 2)
         var processedChunks = 0

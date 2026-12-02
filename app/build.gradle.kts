@@ -59,10 +59,11 @@ fun ensureSherpaOnnxAar() {
             if (redirects > 8) {
                 throw GradleException("Demasiadas redirecciones al descargar sherpa-onnx AAR")
             }
-            if (!location.startsWith("https://")) {
-                throw GradleException("Redirección no HTTPS al descargar sherpa-onnx AAR: $location")
+            val resolvedUri = URI(currentUrl).resolve(location)
+            if (!resolvedUri.scheme.equals("https", ignoreCase = true)) {
+                throw GradleException("Redirección no HTTPS al descargar sherpa-onnx AAR: $resolvedUri")
             }
-            currentUrl = location
+            currentUrl = resolvedUri.toString()
             continue
         }
         if (code != HttpURLConnection.HTTP_OK) {
@@ -89,15 +90,16 @@ fun ensureSherpaOnnxAar() {
     logger.lifecycle("sherpa-onnx-$sherpaOnnxVersion.aar verificado por SHA-256.")
 }
 
-ensureSherpaOnnxAar()
-
 val ensureSherpaOnnxAarTask by tasks.registering {
     doLast {
         ensureSherpaOnnxAar()
     }
 }
 
-tasks.matching { it.name == "preBuild" }.configureEach {
+tasks.matching {
+    it.name == "preBuild" ||
+        (it.name.startsWith("compile") && it.name.endsWith("Kotlin"))
+}.configureEach {
     dependsOn(ensureSherpaOnnxAarTask)
 }
 

@@ -6,6 +6,7 @@ import dev.dictaai.core.model.DictationEntry
 import dev.dictaai.core.repository.DictationHistoryRepository
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
 
 class OfflineTranscriptionController(
     private val captureController: AudioCaptureController,
@@ -21,11 +22,17 @@ class OfflineTranscriptionController(
     private class CancelledAbortException : RuntimeException()
     private class DecodeAbortException : RuntimeException()
 
-    private val busy = AtomicBoolean(false)
+    private val operationLock = ReentrantLock()
+    private val stateLock = Any()
+
+    @Volatile
+    private var transcribing: Boolean = false
+    private var engineLoaded: Boolean = false
     private val cancelRequested = AtomicBoolean(false)
+    private val pendingUnload = AtomicBoolean(false)
 
     val isBusy: Boolean
-        get() = busy.get()
+        get() = transcribing
 
     @Volatile
     var state: TranscriptionState = TranscriptionState.Idle
@@ -35,155 +42,223 @@ class OfflineTranscriptionController(
         languageMode: SttLanguageMode = SttLanguageMode.SPANISH,
         onProgress: ((completedChunks: Int, totalChunks: Int) -> Unit)? = null,
     ): TranscriptionOutcome {
-        if (!busy.compareAndSet(false, true)) {
+        if (transcribing) {
             return TranscriptionOutcome.AlreadyTranscribing
         }
-        cancelRequested.set(false)
 
+        operationLock.lock()
         try {
-            val completed = captureController.state as? CaptureState.Completed
-                ?: return TranscriptionOutcome.NoAudioPending
-
-            val format = completed.handle.format
-            if (format.sampleRateHz != EXPECTED_SAMPLE_RATE_HZ ||
-                format.channels != EXPECTED_CHANNELS ||
-                format.bitsPerSample != EXPECTED_BITS_PER_SAMPLE
-            ) {
-                return TranscriptionOutcome.Failed(TranscriptionError.INVALID_AUDIO)
+            val alreadyActive = synchronized(stateLock) {
+                if (transcribing) {
+                    true
+                } else {
+                    transcribing = true
+                    cancelRequested.set(false)
+                    pendingUnload.set(false)
+                    false
+                }
             }
-
-            val snapshot = catalogController.snapshot()
-            val activeModelId = snapshot.activeModelId
-                ?: return TranscriptionOutcome.Failed(TranscriptionError.NO_ACTIVE_MODEL)
-
-            val catalogItem = snapshot.models.firstOrNull { it.spec.id == activeModelId }
-            if (catalogItem == null || catalogItem.status != ModelInstallStatus.Installed) {
-                return TranscriptionOutcome.Failed(TranscriptionError.MODEL_NOT_READY)
-            }
-
-            val modelDir = modelLocator.resolveInstalledDir(activeModelId)
-                ?: return TranscriptionOutcome.Failed(TranscriptionError.MODEL_NOT_READY)
-
-            val spec = catalogItem.spec
-            val (effectiveLanguage, fallbackNotice) = resolveLanguage(spec, languageMode)
-
-            state = TranscriptionState.Transcribing(modelId = spec.id)
-
-            try {
-                engine.ensureLoaded(spec, modelDir, effectiveLanguage)
-            } catch (_: Throwable) {
-                return TranscriptionOutcome.Failed(TranscriptionError.ENGINE_LOAD_FAILED)
-            }
-
-            if (cancelRequested.get()) {
-                return TranscriptionOutcome.Cancelled
+            if (alreadyActive) {
+                return TranscriptionOutcome.AlreadyTranscribing
             }
 
             return try {
-                captureController.consumeAndDelete { handle ->
-                    val chunkTexts = mutableListOf<String>()
-                    try {
-                        Pcm16ChunkReader.readChunks(
-                            pcmPath = handle.absolutePath,
-                            chunkSamples = chunkSamples,
-                            maxSamples = maxSamples,
-                        ) { chunkIndex, totalChunks, samples ->
-                            if (cancelRequested.get()) {
-                                throw CancelledAbortException()
-                            }
-                            state = TranscriptionState.Transcribing(
-                                modelId = spec.id,
-                                completedChunks = chunkIndex,
-                                totalChunks = totalChunks,
-                            )
-                            val decoded = try {
-                                engine.transcribeChunk(samples, EXPECTED_SAMPLE_RATE_HZ)
-                            } catch (_: Throwable) {
-                                throw DecodeAbortException()
-                            }
-                            val trimmed = decoded.trim()
-                            if (trimmed.isNotEmpty()) {
-                                chunkTexts.add(trimmed)
-                            }
-                            val done = chunkIndex + 1
-                            state = TranscriptionState.Transcribing(
-                                modelId = spec.id,
-                                completedChunks = done,
-                                totalChunks = totalChunks,
-                            )
-                            onProgress?.invoke(done, totalChunks)
-                            if (cancelRequested.get()) {
-                                throw CancelledAbortException()
-                            }
-                            true
+                executeTranscribePending(languageMode, onProgress)
+            } finally {
+                val shouldUnload = synchronized(stateLock) {
+                    transcribing = false
+                    cancelRequested.set(false)
+                    state = TranscriptionState.Idle
+                    pendingUnload.getAndSet(false)
+                }
+                if (shouldUnload) {
+                    runCatching { engine.unload() }
+                    engineLoaded = false
+                }
+            }
+        } finally {
+            operationLock.unlock()
+        }
+    }
+
+    private fun executeTranscribePending(
+        languageMode: SttLanguageMode,
+        onProgress: ((completedChunks: Int, totalChunks: Int) -> Unit)?,
+    ): TranscriptionOutcome {
+        val completed = captureController.state as? CaptureState.Completed
+            ?: return TranscriptionOutcome.NoAudioPending
+
+        val format = completed.handle.format
+        if (format.sampleRateHz != EXPECTED_SAMPLE_RATE_HZ ||
+            format.channels != EXPECTED_CHANNELS ||
+            format.bitsPerSample != EXPECTED_BITS_PER_SAMPLE
+        ) {
+            return TranscriptionOutcome.Failed(TranscriptionError.INVALID_AUDIO)
+        }
+
+        val snapshot = catalogController.snapshot()
+        val activeModelId = snapshot.activeModelId
+            ?: return TranscriptionOutcome.Failed(TranscriptionError.NO_ACTIVE_MODEL)
+
+        val catalogItem = snapshot.models.firstOrNull { it.spec.id == activeModelId }
+        if (catalogItem == null || catalogItem.status != ModelInstallStatus.Installed) {
+            return TranscriptionOutcome.Failed(TranscriptionError.MODEL_NOT_READY)
+        }
+
+        val modelDir = modelLocator.resolveInstalledDir(activeModelId)
+            ?: return TranscriptionOutcome.Failed(TranscriptionError.MODEL_NOT_READY)
+
+        val spec = catalogItem.spec
+        val (effectiveLanguage, fallbackNotice) = resolveLanguage(spec, languageMode)
+
+        state = TranscriptionState.Transcribing(modelId = spec.id)
+
+        try {
+            engine.ensureLoaded(spec, modelDir, effectiveLanguage)
+            engineLoaded = true
+        } catch (_: Throwable) {
+            return TranscriptionOutcome.Failed(TranscriptionError.ENGINE_LOAD_FAILED)
+        }
+
+        if (cancelRequested.get()) {
+            return TranscriptionOutcome.Cancelled
+        }
+
+        return try {
+            captureController.consumeAndDelete { handle ->
+                val chunkTexts = mutableListOf<String>()
+                try {
+                    Pcm16ChunkReader.readChunks(
+                        pcmPath = handle.absolutePath,
+                        chunkSamples = chunkSamples,
+                        maxSamples = maxSamples,
+                    ) { chunkIndex, totalChunks, samples ->
+                        if (cancelRequested.get()) {
+                            throw CancelledAbortException()
                         }
-                    } catch (e: CancelledAbortException) {
-                        throw e
-                    } catch (e: DecodeAbortException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        throw DecodeAbortException()
-                    }
-
-                    if (cancelRequested.get()) {
-                        throw CancelledAbortException()
-                    }
-
-                    val finalText = chunkTexts.joinToString(" ")
-                    if (finalText.isBlank()) {
-                        return@consumeAndDelete TranscriptionOutcome.NoSpeechDetected(
-                            languageFallbackNotice = fallbackNotice,
+                        state = TranscriptionState.Transcribing(
+                            modelId = spec.id,
+                            completedChunks = chunkIndex,
+                            totalChunks = totalChunks,
                         )
+                        val decoded = try {
+                            engine.transcribeChunk(samples, EXPECTED_SAMPLE_RATE_HZ)
+                        } catch (_: Throwable) {
+                            throw DecodeAbortException()
+                        }
+                        val trimmed = decoded.trim()
+                        if (trimmed.isNotEmpty()) {
+                            chunkTexts.add(trimmed)
+                        }
+                        val done = chunkIndex + 1
+                        state = TranscriptionState.Transcribing(
+                            modelId = spec.id,
+                            completedChunks = done,
+                            totalChunks = totalChunks,
+                        )
+                        onProgress?.invoke(done, totalChunks)
+                        if (cancelRequested.get()) {
+                            throw CancelledAbortException()
+                        }
+                        true
                     }
+                } catch (e: CancelledAbortException) {
+                    throw e
+                } catch (e: DecodeAbortException) {
+                    throw e
+                } catch (_: Throwable) {
+                    throw DecodeAbortException()
+                }
 
-                    val now = clockMs()
-                    val entry = DictationEntry(
-                        id = idGenerator(),
-                        finalText = finalText,
-                        engineName = spec.id,
-                        languageCode = effectiveLanguage,
-                        createdAtEpochMs = now,
-                        updatedAtEpochMs = now,
-                    )
-                    val historySaved = runCatching {
-                        historyRepository.save(entry)
-                    }.isSuccess
+                if (cancelRequested.get()) {
+                    throw CancelledAbortException()
+                }
 
-                    TranscriptionOutcome.Completed(
-                        text = finalText,
-                        modelId = spec.id,
-                        effectiveLanguageCode = effectiveLanguage,
-                        historySaved = historySaved,
+                val finalText = chunkTexts.joinToString(" ")
+                if (finalText.isBlank()) {
+                    return@consumeAndDelete TranscriptionOutcome.NoSpeechDetected(
                         languageFallbackNotice = fallbackNotice,
                     )
                 }
-            } catch (_: CancelledAbortException) {
-                TranscriptionOutcome.Cancelled
-            } catch (_: DecodeAbortException) {
-                TranscriptionOutcome.Failed(TranscriptionError.DECODE_FAILED)
+
+                val now = clockMs()
+                val entry = DictationEntry(
+                    id = idGenerator(),
+                    finalText = finalText,
+                    engineName = spec.id,
+                    languageCode = effectiveLanguage,
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now,
+                )
+                val historySaved = runCatching {
+                    historyRepository.save(entry)
+                }.isSuccess
+
+                TranscriptionOutcome.Completed(
+                    text = finalText,
+                    modelId = spec.id,
+                    effectiveLanguageCode = effectiveLanguage,
+                    historySaved = historySaved,
+                    languageFallbackNotice = fallbackNotice,
+                )
             }
-        } finally {
-            cancelRequested.set(false)
-            state = TranscriptionState.Idle
-            busy.set(false)
+        } catch (_: CancelledAbortException) {
+            TranscriptionOutcome.Cancelled
+        } catch (_: DecodeAbortException) {
+            TranscriptionOutcome.Failed(TranscriptionError.DECODE_FAILED)
         }
     }
 
     fun cancelTranscription(): Boolean {
-        if (!busy.get()) return false
+        if (!transcribing) return false
         cancelRequested.set(true)
         return true
     }
 
     fun unloadEngine(): Boolean {
-        if (!busy.compareAndSet(false, true)) {
-            return false
+        synchronized(stateLock) {
+            if (transcribing) {
+                pendingUnload.set(true)
+                return false
+            }
         }
+        operationLock.lock()
         return try {
-            runCatching { engine.unload() }
+            val active = synchronized(stateLock) {
+                if (transcribing) {
+                    pendingUnload.set(true)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (active) {
+                return false
+            }
+            if (engineLoaded) {
+                runCatching { engine.unload() }
+                engineLoaded = false
+            }
             true
         } finally {
-            busy.set(false)
+            operationLock.unlock()
+        }
+    }
+
+    fun <T> withEngineUnloaded(block: () -> T): T? {
+        if (transcribing) {
+            return null
+        }
+        operationLock.lock()
+        return try {
+            if (transcribing) {
+                return null
+            }
+            runCatching { engine.unload() }
+            engineLoaded = false
+            block()
+        } finally {
+            operationLock.unlock()
         }
     }
 
