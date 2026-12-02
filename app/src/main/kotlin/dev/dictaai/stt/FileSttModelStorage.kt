@@ -1,6 +1,8 @@
 package dev.dictaai.stt
 
 import dev.dictaai.core.stt.DiskModelState
+import dev.dictaai.core.stt.EmbeddedSttManifest
+import dev.dictaai.core.stt.SttModelLocator
 import dev.dictaai.core.stt.SttModelSpec
 import dev.dictaai.core.stt.SttModelStorage
 import dev.dictaai.core.stt.SttPathSanitizer
@@ -10,7 +12,7 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
-class FileSttModelStorage(private val filesDir: File) : SttModelStorage {
+class FileSttModelStorage(private val filesDir: File) : SttModelStorage, SttModelLocator {
 
     private val rootDir = File(filesDir, "stt_models")
     private val stagingRootDir = File(rootDir, ".staging")
@@ -144,6 +146,14 @@ class FileSttModelStorage(private val filesDir: File) : SttModelStorage {
             activeModelTmpFile.delete()
             throw IOException("No se pudo persistir el modelo activo")
         }
+    }
+
+    override fun resolveInstalledDir(modelId: String): String? {
+        if (!SttPathSanitizer.isValidModelId(modelId)) return null
+        val spec = EmbeddedSttManifest.findById(modelId) ?: return null
+        if (inspectModel(spec) != DiskModelState.INSTALLED) return null
+        val modelDir = runCatching { safeChild(rootDir, spec.id) }.getOrNull() ?: return null
+        return if (modelDir.isDirectory) modelDir.absolutePath else null
     }
 
     private fun safeChild(parent: File, modelId: String): File {

@@ -29,6 +29,7 @@ captures/
 *.gguf
 *.onnx
 *.tflite
+app/libs/*.aar
 
 # Sistema operativo
 .DS_Store
