@@ -36,11 +36,11 @@
 | `C2` | T4–T8, T11–T14 (`SttCatalogControllerTest`, `HttpsSttDownloaderTest`, `SafeTarBz2ExtractorTest`) — espacio `100 MiB`, datos móviles, exclusión mutua, HTTPS/redirects, SHA-256 antes de `.tar.bz2`, anti zip-slip/tar-bomb, cancelación y no auto-activar | `VERDE` |
 | `C3` | T9–T10, T15 (`SttCatalogControllerTest`, `FileSttModelStorageTest`, `SttSecurityManifestTest`) — estados `NOT_INSTALLED`/`INSTALLED`/`CORRUPTED`, `active_model.txt` atómico, borrado y 0 rutas en UI | `VERDE` |
 
-- **ROJO post-ancla**: `8901828` / `1ab9983` — `./gradlew :core:test :app:testDebugUnitTest` falló (`exit 1`, `:core:compileTestKotlin FAILED`, referencias de `dev.dictaai.core.stt.*` aún inexistentes).
-- **VERDE + Build**: `tester` certificó `./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --rerun-tasks` (`36/36` tests en verde, 0 skipped, 0 errores lint, `BUILD SUCCESSFUL`). · **UI / Manual**: pendiente en dispositivo físico ARM64.
-- **`verificar-cierre.mjs` (`G1–G4`)**: `PASA — ancla 1ab9983, 0 tests alterados, autoría OK, ROJO verificado`.
+- **ROJO post-ancla**: `1ab9983` (inicial) y `2a59203` (correcciones: reprodujo `🟡#3` en `HttpsSttDownloaderTest` + `LF_FIFO` en `SafeTarBz2ExtractorTest`, `exit 1`).
+- **VERDE + Build**: `./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --rerun-tasks` (`37/37` tests en verde tras `1f22b03`, 0 skipped, 0 errores lint, `BUILD SUCCESSFUL`). · **UI / Manual**: pendiente en dispositivo físico ARM64.
+- **`verificar-cierre.mjs` (`G1–G4`)**: `PASA — ancla 2a59203, 0 tests alterados, autoría OK, ROJO verificado`.
 
 ## 4. Revisión (`/revisar`) y Notas
 
-- **Veredicto**: `pendiente`
-- **Observaciones / diferidas**: `ninguna`
+- **Veredicto**: `pendiente verificación de correcciones` (`2026-12-01` · ciclo `2a59203` / `1f22b03` sobre `4 🟡` + `5 🟢`)
+- **Observaciones / diferidas**: `ninguna` (todas corregidas en `1f22b03`; pendiente confirmación de `revisor`)
