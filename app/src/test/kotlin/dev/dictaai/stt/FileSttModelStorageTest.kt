@@ -138,22 +138,16 @@ class FileSttModelStorageTest {
             assertThrows(IllegalArgumentException::class.java) {
                 storage.prepareStagingDir(invalidId)
             }
-            val deleteModelOutcome = runCatching { storage.deleteModel(invalidId) }
-            assertTrue(
-                deleteModelOutcome.exceptionOrNull() is IllegalArgumentException ||
-                    deleteModelOutcome.getOrNull() == false,
-            )
-            val deleteStagingOutcome = runCatching { storage.deleteStaging(invalidId) }
-            assertTrue(
-                deleteStagingOutcome.exceptionOrNull() is IllegalArgumentException ||
-                    deleteStagingOutcome.getOrNull() == false,
-            )
+            assertThrows(IllegalArgumentException::class.java) {
+                storage.deleteModel(invalidId)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                storage.deleteStaging(invalidId)
+            }
             val fakeSpec = EmbeddedSttManifest.models.first().copy(id = invalidId)
-            val inspectOutcome = runCatching { storage.inspectModel(fakeSpec) }
-            assertTrue(
-                inspectOutcome.exceptionOrNull() is IllegalArgumentException ||
-                    inspectOutcome.getOrNull() == DiskModelState.NOT_INSTALLED,
-            )
+            assertThrows(IllegalArgumentException::class.java) {
+                storage.inspectModel(fakeSpec)
+            }
         }
         assertTrue(secretFile.exists())
         assertEquals("intacto", secretFile.readText())

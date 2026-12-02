@@ -210,6 +210,102 @@ class SafeTarBz2ExtractorTest {
         )
         assertEquals(ArchiveExtractOutcome.Cancelled, cancelOutcome)
         assertTrue(cancelTarget.listFiles().isNullOrEmpty())
+
+        // 11. Entrada directorio traversal ../evil/ junto con pkg/model.ort
+        assertUnsafeAndClean(
+            extractor = extractor,
+            name = "dir-traversal",
+            entries = listOf(
+                TarSpecEntry.Dir("../evil/"),
+                TarSpecEntry.File("pkg/model.ort", validBytes),
+            ),
+            requiredFiles = req,
+            maxExtractedBytes = 1024L,
+            maxEntries = 16,
+        )
+        assertFalse(File(tempDir.root, "evil").exists())
+
+        // 12. Colision de archivo requerido oculto en subdirectorio: pkg/model.ort + pkg/sub/model.ort
+        assertUnsafeAndClean(
+            extractor = extractor,
+            name = "nested-required-collision",
+            entries = listOf(
+                TarSpecEntry.File("pkg/model.ort", validBytes),
+                TarSpecEntry.File("pkg/sub/model.ort", validBytes),
+            ),
+            requiredFiles = req,
+            maxExtractedBytes = 1024L,
+            maxEntries = 16,
+        )
+
+        // 13. Bomba en entrada opcional: pkg/extra.bin excede maxOptionalBytes = minOf(maxExtractedBytes, 8 MiB)
+        assertUnsafeAndClean(
+            extractor = extractor,
+            name = "optional-bomb",
+            entries = listOf(
+                TarSpecEntry.File("pkg/model.ort", validBytes),
+                TarSpecEntry.File("pkg/extra.bin", ByteArray(128) { 3 }),
+            ),
+            requiredFiles = req,
+            maxExtractedBytes = 64L,
+            maxEntries = 16,
+        )
+
+        // 14. Entradas especiales LF_FIFO y LF_CHR
+        assertUnsafeAndClean(
+            extractor = extractor,
+            name = "special-fifo",
+            entries = listOf(
+                TarSpecEntry.Special("pkg/pipe", TarConstants.LF_FIFO),
+                TarSpecEntry.File("pkg/model.ort", validBytes),
+            ),
+            requiredFiles = req,
+            maxExtractedBytes = 1024L,
+            maxEntries = 16,
+        )
+        assertUnsafeAndClean(
+            extractor = extractor,
+            name = "special-chr",
+            entries = listOf(
+                TarSpecEntry.Special("pkg/devnull", TarConstants.LF_CHR),
+                TarSpecEntry.File("pkg/model.ort", validBytes),
+            ),
+            requiredFiles = req,
+            maxExtractedBytes = 1024L,
+            maxEntries = 16,
+        )
+
+        // 15. Archivo .tar.bz2 corrupto / truncado -> ARCHIVE_UNSAFE y limpia targetDir
+        val validSourceArchive = tempDir.newFile("valid-to-truncate.tar.bz2")
+        writeTarBz2(validSourceArchive, listOf(TarSpecEntry.File("pkg/model.ort", validBytes)))
+        val fullBytes = validSourceArchive.readBytes()
+        val truncatedArchive = tempDir.newFile("truncated.tar.bz2")
+        truncatedArchive.writeBytes(fullBytes.copyOf(fullBytes.size / 2))
+        val truncatedTarget = tempDir.newFolder("target-truncated")
+        val truncatedOutcome = extractor.extractSafe(
+            archivePath = truncatedArchive.absolutePath,
+            targetDir = truncatedTarget.absolutePath,
+            requiredFiles = req,
+            maxExtractedBytes = 1024L,
+            maxEntries = 16,
+            isCancelled = { false },
+        )
+        assertEquals(ArchiveExtractOutcome.Failed(CatalogError.ARCHIVE_UNSAFE), truncatedOutcome)
+        assertTrue(truncatedTarget.listFiles().isNullOrEmpty())
+
+        val garbageArchive = tempDir.newFile("garbage.tar.bz2")
+        garbageArchive.writeBytes("not-a-bzip2-archive-at-all".toByteArray())
+        val garbageTarget = tempDir.newFolder("target-garbage")
+        val garbageOutcome = extractor.extractSafe(
+            archivePath = garbageArchive.absolutePath,
+            targetDir = garbageTarget.absolutePath,
+            requiredFiles = req,
+            maxExtractedBytes = 1024L,
+            maxEntries = 16,
+            isCancelled = { false },
+        )
+        assertEquals(ArchiveExtractOutcome.Failed(CatalogError.ARCHIVE_UNSAFE), garbageOutcome)
+        assertTrue(garbageTarget.listFiles().isNullOrEmpty())
     }
 
     private fun assertUnsafeAndClean(
@@ -244,6 +340,7 @@ class SafeTarBz2ExtractorTest {
         data class Dir(val name: String) : TarSpecEntry
         data class File(val name: String, val content: ByteArray) : TarSpecEntry
         data class Link(val name: String, val linkTarget: String, val linkType: Byte) : TarSpecEntry
+        data class Special(val name: String, val entryType: Byte) : TarSpecEntry
     }
 
     private fun writeTarBz2(dest: File, entries: List<TarSpecEntry>) {
@@ -269,6 +366,11 @@ class SafeTarBz2ExtractorTest {
                                 is TarSpecEntry.Link -> {
                                     val entry = TarArchiveEntry(spec.name, spec.linkType)
                                     entry.linkName = spec.linkTarget
+                                    tar.putArchiveEntry(entry)
+                                    tar.closeArchiveEntry()
+                                }
+                                is TarSpecEntry.Special -> {
+                                    val entry = TarArchiveEntry(spec.name, spec.entryType)
                                     tar.putArchiveEntry(entry)
                                     tar.closeArchiveEntry()
                                 }

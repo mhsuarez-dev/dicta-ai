@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -219,34 +220,39 @@ class HttpsSttDownloaderTest {
         )
 
         // Content-Length != expectedBytes corta antes de leer body
+        val hdrMismatchFile = File(tempDir.root, "hdr-mismatch.bin")
         assertEquals(
             ArtifactDownloadOutcome.Failed(CatalogError.SIZE_MISMATCH),
             downloader.downloadVerified(
                 artifact = SttArtifactSpec("a.bin", "https://cdn.example/header-mismatch", payload.size.toLong(), sha),
-                destinationPath = File(tempDir.root, "hdr-mismatch.bin").absolutePath,
+                destinationPath = hdrMismatchFile.absolutePath,
                 maxRedirects = 5,
                 isCancelled = { false },
             ),
         )
         assertEquals(0L, bodyBytesReadOnMismatch.get())
+        assertFalse(hdrMismatchFile.exists())
 
         // Chunked con expectedBytes - 1 -> SIZE_MISMATCH
+        val chunkedShortFile = File(tempDir.root, "chunked-short.bin")
         assertEquals(
             ArtifactDownloadOutcome.Failed(CatalogError.SIZE_MISMATCH),
             downloader.downloadVerified(
                 artifact = SttArtifactSpec("a.bin", "https://cdn.example/chunked-short", payload.size.toLong(), sha),
-                destinationPath = File(tempDir.root, "chunked-short.bin").absolutePath,
+                destinationPath = chunkedShortFile.absolutePath,
                 maxRedirects = 5,
                 isCancelled = { false },
             ),
         )
+        assertFalse(chunkedShortFile.exists())
 
         // Chunked excediendo expectedBytes -> SIZE_MISMATCH y corta lectura sin bajar 1 MB
+        val chunkedExcessFile = File(tempDir.root, "chunked-excess.bin")
         assertEquals(
             ArtifactDownloadOutcome.Failed(CatalogError.SIZE_MISMATCH),
             downloader.downloadVerified(
                 artifact = SttArtifactSpec("a.bin", "https://cdn.example/chunked-excess", payload.size.toLong(), sha),
-                destinationPath = File(tempDir.root, "chunked-excess.bin").absolutePath,
+                destinationPath = chunkedExcessFile.absolutePath,
                 maxRedirects = 5,
                 isCancelled = { false },
             ),
@@ -255,19 +261,23 @@ class HttpsSttDownloaderTest {
             "Debio cortar antes de consumir el stream completo (leidos=${excessBytesRead.get()})",
             excessBytesRead.get() < 100_000L,
         )
+        assertFalse(chunkedExcessFile.exists())
 
         // SHA-256 alterado -> CHECKSUM_MISMATCH
+        val badShaFile = File(tempDir.root, "bad-sha.bin")
         assertEquals(
             ArtifactDownloadOutcome.Failed(CatalogError.CHECKSUM_MISMATCH),
             downloader.downloadVerified(
                 artifact = SttArtifactSpec("a.bin", "https://cdn.example/bad-sha", payload.size.toLong(), sha),
-                destinationPath = File(tempDir.root, "bad-sha.bin").absolutePath,
+                destinationPath = badShaFile.absolutePath,
                 maxRedirects = 5,
                 isCancelled = { false },
             ),
         )
+        assertFalse(badShaFile.exists())
 
         // Cancelacion llama abort(), desbloquea stream y retorna Cancelled
+        val cancelFile = File(tempDir.root, "cancel.bin")
         val streamBlocked = CountDownLatch(1)
         val abortCalled = AtomicInteger(0)
         val aborted = AtomicBoolean(false)
@@ -311,7 +321,7 @@ class HttpsSttDownloaderTest {
             val future = executor.submit<ArtifactDownloadOutcome> {
                 cancelDownloader.downloadVerified(
                     artifact = SttArtifactSpec("a.bin", "https://cdn.example/stream", 1024L, sha),
-                    destinationPath = File(tempDir.root, "cancel.bin").absolutePath,
+                    destinationPath = cancelFile.absolutePath,
                     maxRedirects = 5,
                     isCancelled = { cancelledFlag.get() },
                     onRegisterCancel = { handle -> handleRef.set(handle) },
@@ -322,10 +332,38 @@ class HttpsSttDownloaderTest {
             handleRef.get()?.cancel()
             assertEquals(ArtifactDownloadOutcome.Cancelled, future.get(5, TimeUnit.SECONDS))
             assertTrue(abortCalled.get() >= 1)
+            assertFalse(cancelFile.exists())
         } finally {
             releaseRead.countDown()
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun ioExceptionLocalAlAbrirOWriteDestinoRetornaStorageIoErrorYNoNetworkError() {
+        val payload = "contenido-valido-para-almacenamiento".toByteArray()
+        val sha = sha256Hex(payload)
+        val transport = FakeHttpTransport {
+            FakeHttpResponseHandle(
+                statusCode = 200,
+                contentLength = payload.size.toLong(),
+                bodyProvider = { ByteArrayInputStream(payload) },
+            )
+        }
+        val downloader = HttpsSttDownloader(transport = transport)
+
+        // destinationPath apunta a un directorio existente -> FileOutputStream lanza IOException local distinta de ENOSPC
+        val existingDirDest = tempDir.newFolder("destino-directorio")
+        File(existingDirDest, "sentinel.txt").writeText("preservado")
+
+        val outcome = downloader.downloadVerified(
+            artifact = SttArtifactSpec("a.bin", "https://cdn.example/ok.bin", payload.size.toLong(), sha),
+            destinationPath = existingDirDest.absolutePath,
+            maxRedirects = 5,
+            isCancelled = { false },
+        )
+
+        assertEquals(ArtifactDownloadOutcome.Failed(CatalogError.STORAGE_IO_ERROR), outcome)
     }
 
     private fun sha256Hex(bytes: ByteArray): String {

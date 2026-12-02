@@ -14,7 +14,7 @@ class SttSecurityManifestTest {
 
     @Test
     fun androidManifestDeclaraPermisosDeRedYConfiguracionDeSeguridadEstricta() {
-        val manifestFile = resolveManifestFile()
+        val manifestFile = resolveAppFile("AndroidManifest.xml")
         assertTrue("No se encontro AndroidManifest.xml en ${manifestFile.absolutePath}", manifestFile.exists())
 
         val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(manifestFile)
@@ -36,7 +36,19 @@ class SttSecurityManifestTest {
 
         assertEquals("false", appElement.getAttribute("android:allowBackup"))
         assertEquals("false", appElement.getAttribute("android:usesCleartextTraffic"))
-        assertTrue(appElement.getAttribute("android:networkSecurityConfig").isNotBlank())
+        assertEquals("@xml/network_security_config", appElement.getAttribute("android:networkSecurityConfig"))
+
+        val networkSecurityConfigFile = resolveAppFile("res/xml/network_security_config.xml")
+        assertTrue(
+            "No se encontro network_security_config.xml en ${networkSecurityConfigFile.absolutePath}",
+            networkSecurityConfigFile.exists(),
+        )
+        val nscDoc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(networkSecurityConfigFile)
+        nscDoc.documentElement.normalize()
+        val baseConfigNodes = nscDoc.getElementsByTagName("base-config")
+        assertEquals(1, baseConfigNodes.length)
+        val baseConfigElement = baseConfigNodes.item(0) as Element
+        assertEquals("false", baseConfigElement.getAttribute("cleartextTrafficPermitted"))
     }
 
     @Test
@@ -54,10 +66,10 @@ class SttSecurityManifestTest {
         }
     }
 
-    private fun resolveManifestFile(): File {
+    private fun resolveAppFile(relativePath: String): File {
         val candidates = listOf(
-            File("src/main/AndroidManifest.xml"),
-            File("app/src/main/AndroidManifest.xml"),
+            File("src/main/$relativePath"),
+            File("app/src/main/$relativePath"),
         )
         return candidates.firstOrNull { it.exists() } ?: candidates.first()
     }
