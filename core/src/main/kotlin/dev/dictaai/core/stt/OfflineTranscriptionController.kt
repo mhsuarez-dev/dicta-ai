@@ -236,7 +236,7 @@ class OfflineTranscriptionController(
                 pendingUnload.set(false)
             }
             if (engineLoaded) {
-                engine.unload()
+                runCatching { engine.unload() }
                 engineLoaded = false
             }
             true
