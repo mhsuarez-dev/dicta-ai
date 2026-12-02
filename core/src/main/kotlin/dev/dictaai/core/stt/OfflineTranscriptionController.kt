@@ -222,13 +222,19 @@ class OfflineTranscriptionController(
                 return false
             }
         }
-        operationLock.lock()
+        if (!operationLock.tryLock()) {
+            synchronized(stateLock) {
+                pendingUnload.set(true)
+            }
+            return false
+        }
         return try {
             val active = synchronized(stateLock) {
                 if (transcribing) {
                     pendingUnload.set(true)
                     true
                 } else {
+                    pendingUnload.set(false)
                     false
                 }
             }
@@ -258,6 +264,13 @@ class OfflineTranscriptionController(
             engineLoaded = false
             block()
         } finally {
+            val shouldUnload = synchronized(stateLock) {
+                pendingUnload.getAndSet(false)
+            }
+            if (shouldUnload && engineLoaded) {
+                runCatching { engine.unload() }
+                engineLoaded = false
+            }
             operationLock.unlock()
         }
     }

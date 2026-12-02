@@ -295,6 +295,7 @@ private object DictaSessionHolder {
     private val initLock = Any()
     private val transcriptionExecutor = Executors.newSingleThreadExecutor()
     private val historyExecutor = Executors.newSingleThreadExecutor()
+    private val controlExecutor = Executors.newSingleThreadExecutor()
     private val historyReady = CountDownLatch(1)
 
     @Volatile
@@ -561,7 +562,9 @@ private object DictaSessionHolder {
 
     fun unloadEngine() {
         if (!initialized) return
-        transcriptionController.unloadEngine()
+        controlExecutor.execute {
+            transcriptionController.unloadEngine()
+        }
     }
 
     fun onActivityStop(isFinishing: Boolean) {
@@ -588,7 +591,9 @@ private object DictaSessionHolder {
         captureController.cancel()
         captureController.discardPending()
         transcriptionController.cancelTranscription()
-        transcriptionController.unloadEngine()
+        controlExecutor.execute {
+            transcriptionController.unloadEngine()
+        }
     }
 }
 
