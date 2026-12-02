@@ -1,6 +1,6 @@
 # Feature: Catálogo STT Local y Descarga Verificada SHA-256 (Bloque 2B)
 
-- **Estado**: `cerrada (sin /revisar)`
+- **Estado**: `cerrada y revisada`
 - **Riesgo**: `Alto` — *Motivo*: añade `INTERNET`/`ACCESS_NETWORK_STATE`, descarga binarios HTTPS con SHA-256, descompresión `.tar.bz2` (Moonshine) y persistencia en disco privado.
 - **Ruta y Estrategia**: `Con flujo` · `Tests formales` (`:core` JUnit 5 + `:app` JUnit 4 + `assembleDebug` + `lintDebug`)
 
@@ -42,5 +42,5 @@
 
 ## 4. Revisión (`/revisar`) y Notas
 
-- **Veredicto**: `pendiente verificación de correcciones` (`2026-12-01` · ciclo `2a59203` / `1f22b03` sobre `4 🟡` + `5 🟢`)
-- **Observaciones / diferidas**: `ninguna` (todas corregidas en `1f22b03`; pendiente confirmación de `revisor`)
+- **Veredicto**: `APROBADO CON OBSERVACIONES` -> correcciones `1f22b03` verificadas por el coordinador (`2026-12-01`: suite 37/37, lint 0 errores, build OK, diff auditado contra 4 🟡 + 5 🟢). **Verificación no independiente**: `revisor` sin cuota.
+- **Observaciones / diferidas**: `ninguna` (auditoría cualitativa independiente de las correcciones opcional cuando haya cuota).

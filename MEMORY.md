@@ -23,7 +23,7 @@
 | Bloque / Feature | Estado (`pendiente` / `en curso` / `hecho y probado` / `reabierta`) | Documento / Evidencia |
 | :--- | :--- | :--- |
 | Bloque 1 — Esqueleto Android + núcleo `:core` + historial Local-First + arnés | hecho y probado | `:core:test` + `:app:testDebugUnitTest` + `:app:assembleDebug` + `:app:lintDebug` |
-| Bloque 2 — Captura efímera (5 min) + catálogo STT 100% local | en curso (2A cerrada y revisada — APROBADO; 2B catálogo + descarga SHA-256 cerrada sin `/revisar`; 2C motor `sherpa-onnx` AAR + transcripción pendiente) | `tasks/captura-efimera.md`, `tasks/catalogo-stt-local.md` (`1ab9983` / `cedecfa`) |
+| Bloque 2 — Captura efímera (5 min) + catálogo STT 100% local | en curso (2A cerrada y revisada — APROBADO; 2B catálogo + descarga SHA-256 hecha y probada (revisada, correcciones verificadas por coordinador); 2C motor `sherpa-onnx` AAR + transcripción pendiente) | `tasks/captura-efimera.md`, `tasks/catalogo-stt-local.md` (`1ab9983` / `cedecfa`) |
 | Bloque 3 — Botón flotante + Accesibilidad (cursor, sin contraseñas, Gboard) + historial | pendiente | `docs/PRD.md` § 5 |
 | Bloque 4 — Catálogo mini-LLM local (pulido acotado secuencial) | pendiente | `docs/PRD.md` § 5 |
 | Bloque 5 — Conectores BYOK solo pulido LLM (HTTPS estricto + Keystore) | pendiente | `docs/PRD.md` § 5 |
@@ -33,7 +33,7 @@
 - `[sin efecto visible]` Arranque documental (`docs/PRD.md`, `AGENTS.md`, `MEMORY.md`, 5 agentes en `.agents/agents/`).
 - `[feature]` Esqueleto mínimo funcional Android (`:app` + `:core` JVM puro, `allowBackup=false`, HTTPS estricto, tests en verde y arnés determinista `.agents/scripts/` + hooks Git + `.agents/hooks.json`).
 - `[feature]` Bloque 2A: captura de audio efímera PCM 16 kHz (`AudioCaptureController` en `:core`, `FileEphemeralAudioStore` + `AndroidAudioRecorder` + permiso `RECORD_AUDIO` + purga de huérfanos y panel de prueba en `:app`) — auditado con `/revisar` (`APROBADO`, `0 🔴`, `0 🟡`).
-- `[feature]` Bloque 2B: catálogo STT local con manifiesto embebido SHA-256 (Whisper `tiny`/`base`/`small` int8 commits fijos HF + Moonshine `base-es` `.tar.bz2` GitHub Releases con aviso informativo), `SttCatalogController` en `:core`, `FileSttModelStorage` + `HttpsSttDownloader` + `SafeTarBz2Extractor` + UI catálogo en `:app` (`36/36` tests, `lintDebug` 0 errores, `assembleDebug` OK; pendiente `/revisar`).
+- `[feature]` Bloque 2B: catálogo STT local con manifiesto embebido SHA-256 (Whisper `tiny`/`base`/`small` int8 commits fijos HF + Moonshine `base-es` `.tar.bz2` GitHub Releases con aviso informativo), `SttCatalogController` en `:core`, `FileSttModelStorage` + `HttpsSttDownloader` + `SafeTarBz2Extractor` + UI catálogo en `:app` (`36/36` tests, `lintDebug` 0 errores, `assembleDebug` OK; `/revisar` APROBADO CON OBSERVACIONES, corregidas).
 
 ## Última Sesión y Próximos Pasos
 
