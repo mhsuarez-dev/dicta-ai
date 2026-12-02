@@ -84,5 +84,6 @@
 | 2026-12-01 | 0.1.0 | Arranque (`RF-1`..`RF-8`) + esqueleto Kotlin/Compose/`:core` | `/arrancar` + `/esqueleto` |
 | 2026-12-01 | 0.1.0 | Spike STT (`sherpa-onnx` + Whisper/Moonshine) + Bloque 2A captura efímera con reintento controlado | `/trabajar` (`tasks/captura-efimera.md`) |
 | 2026-12-01 | 0.1.0 | Bloque 2B catálogo STT local con manifiesto embebido SHA-256, descarga HTTPS estricta y extracción `.tar.bz2` segura | `/trabajar` (`tasks/catalogo-stt-local.md`) |
+| 2026-12-02 | 0.1.0 | Bloque 2C motor `sherpa-onnx-2.0.3.aar` (`arm64-v8a`, SHA-256), transcripción offline en chunks `≤ 30 s` (Whisper + Moonshine v2) e historial JSON atómico | `/trabajar` (`tasks/transcripcion-offline-stt.md`) |
 
 - **Aprendizajes**: *(sin incidencias registradas todavía; ver reglas globales en `~/.ai-dev/APRENDIZAJES.md`).*
