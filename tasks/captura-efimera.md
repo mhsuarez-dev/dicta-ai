@@ -1,6 +1,6 @@
 # Feature: Captura de Audio Efímera (Bloque 2A)
 
-- **Estado**: `cerrada (sin /revisar)`
+- **Estado**: `reabierta` (corrección integral de hallazgos `/revisar`: `🟡#1–#5` y `🟢#1–#5`)
 - **Riesgo**: `Medio` — *Motivo*: flujo central de captura, privacidad efímera (borrado garantizado), `AudioFocus` y permiso `RECORD_AUDIO`; sin red ni BD.
 - **Ruta y Estrategia**: `Con flujo` · `Tests formales` (`:core` JUnit 5 + `:app` JUnit 4 + `assembleDebug` + `lintDebug`)
 
@@ -14,33 +14,32 @@
 
 - **Criterios verificables**:
   - `C1`: Grabar PCM `16 kHz / mono / 16-bit` en `cacheDir/ephemeral_audio/` con aviso activo desde `270_000 ms` (4:30) y corte automático inclusivo en `300_000 ms` (5:00) conservando el audio para consumo.
-  - `C2`: Pérdida de `AudioFocus` detiene limpio y conserva si `>= 500 ms` (`AUDIO_FOCUS_LOST`), o descarta y borra si `< 500 ms` (`TOO_SHORT`); `stop()` manual `< 500 ms` también descarta y borra.
-  - `C3`: `consumeAndDelete` borra el archivo y vuelve a `Idle` al completar con éxito; si el consumidor lanza error, conserva `Completed` para permitir «Reintentar» hasta éxito o `discardPending()`; `cancel()`, `onStop()`, errores de captura y `purgeOrphans()` al iniciar garantizan 0 archivos residuales.
-- **Prohibido / No cubre**: prohibido 2 sesiones simultáneas, iniciar nueva captura con audio `Completed` sin consumir/descartar, grabar sin permiso o con `< 20 MiB` libres, guardar fuera de `cacheDir/ephemeral_audio/`, aceptar `audioId` con path-traversal o enviar audio por red. No cubre aún motor STT real ni descarga de modelos (Bloque 2B).
-- **Límites y fallos**: mínimo válido `500 ms` inclusivo (`499 ms` → `Discarded(TOO_SHORT)`); aviso en `270_000 ms` inclusivo (`269_999 ms` sin aviso); tope duro `300_000 ms` inclusivo (`> 300_000 ms` acota a `300_000` y cierra `MAX_DURATION_REACHED`); espacio mínimo `20_971_520` bytes inclusivo (`20_971_519` → `Failed(INSUFFICIENT_STORAGE)`); tick negativo/retroceso se ignora; fallo de `AudioRecorderPort`/IO borra parcial y pasa a `Failed`.
-- **Contrato técnico**: `AudioFormatSpec(16_000, 1, 16)`, `CapturePolicy(500L, 270_000L, 300_000L, 20_971_520L)`, `CaptureState` (`Idle`, `Recording`, `Completed`, `Discarded`, `Failed`), `CaptureStartResult` (`Started`, `AlreadyRecording`, `PendingAudioUnconsumed`, `Failed`), `EphemeralAudioStore(create, resolve, delete, availableBytes, purgeOrphans)` con `audioId` estricto `^[a-zA-Z0-9_-]{1,64}$` + chequeo `canonicalPath`, `AudioRecorderPort`, `AudioCaptureController(start, onTick, stop, onAudioFocusLost, cancel, consumeAndDelete, discardPending)`. `start` se permite desde `Idle`/`Discarded`/`Failed`; `onTick` ignora negativos/retrocesos; `consumeAndDelete` borra y vuelve a `Idle` solo al tener éxito (en fallo conserva `Completed` para reintentar o `discardPending()`); `MainActivity.onStop` cancela grabación activa y descarta audio pendiente.
-- **Archivos permitidos**: `core/src/main/kotlin/dev/dictaai/core/audio/{AudioCaptureModels,EphemeralAudioStore,AudioCaptureController}.kt`, `app/src/main/kotlin/dev/dictaai/audio/{FileEphemeralAudioStore,AndroidAudioRecorder}.kt`, `app/src/main/AndroidManifest.xml`, `app/src/main/kotlin/dev/dictaai/MainActivity.kt` · **Patrón**: `core/src/main/kotlin/dev/dictaai/core/repository/DictationHistoryRepository.kt`
-- **Tests existentes del área**: `0 cobertura previa` en audio (vecinos: `core/src/test/kotlin/dev/dictaai/core/repository/DictationHistoryRepositoryTest.kt`, `app/src/test/kotlin/dev/dictaai/AppCoreSmokeTest.kt`).
-- **Orden de trabajo (≤ 5 pasos)**:
-  1. [x] `T1` — 12 tests aprobados en `:core` (9) y `:app` (3) + ancla ROJO (`tester`) · Ancla: `e9804e6` · Impl: `e9804e6`
-  2. [x] `T2` — Contratos y máquina de estados `AudioCaptureController` en `:core` · Ancla: `e9804e6` · Impl: `d9c23c0`
-  3. [x] `T3` — `FileEphemeralAudioStore` + `AndroidAudioRecorder` + permiso `RECORD_AUDIO` · Ancla: `e9804e6` · Impl: `d9c23c0`
-  4. [x] `T4` — Panel de prueba efímera (con Reintentar/Descartar), `purgeOrphans()` y `onStop()` en `MainActivity` + verde/lint/APK · Ancla: `e9804e6` · Impl: `d9c23c0`
-- **Riesgos y Seguridad**: `PRD.md` § 8 (0 audio residual tras éxito/descarte/cierre/arranque, `allowBackup=false`, anti path-traversal) · **Setup de prueba**: `./gradlew :core:test :app:testDebugUnitTest` · **Skill**: `ninguna`
+  - `C2`: Pérdida de `AudioFocus` detiene limpio y conserva si `>= 500 ms` (`AUDIO_FOCUS_LOST`) incluso ante `onStop` no finalizante por llamada entrante, o descarta y borra si `< 500 ms` (`TOO_SHORT`); `stop()` manual `< 500 ms` también descarta y borra.
+  - `C3`: `consumeAndDelete` bloquea doble consumo concurrente, difiere `discardPending()` hasta terminar la lectura, borra (con fallback `purgeOrphans` si falla `delete`) y vuelve a `Idle` al tener éxito; ante fallo del consumidor conserva `Completed` para reintentar hasta éxito o `discardPending()`; `cancel()`, `onRecorderError()`, `onStop()` (salvo llamada activa con `AUDIO_FOCUS_LOST`), `onDestroy()` y `purgeOrphans()` garantizan 0 residuos.
+- **Prohibido / No cubre**: prohibido 2 sesiones simultáneas, doble `consumeAndDelete` concurrente, iniciar captura con audio `Completed` sin consumir/descartar, iniciar `AudioRecord` sin `AUDIOFOCUS_REQUEST_GRANTED` o sin permiso o con `< 20 MiB` libres, reutilizar archivo preexistente en `create()`, mostrar `absolutePath` en UI, aceptar `audioId` con path-traversal o enviar audio por red. No cubre aún motor STT real ni descarga de modelos (Bloque 2B).
+- **Límites y fallos**: mínimo `500 ms` inclusivo; aviso `270_000 ms` inclusivo; tope duro `300_000 ms` inclusivo (`300_000` y `> 300_000` acotan a `300_000`); espacio mínimo `20_971_520` bytes inclusivo; tick negativo/retroceso se ignora; fallo en `store.create()`, `AudioRecorderPort` o `onRecorderError()` borra parcial y pasa a `Failed`.
+- **Contrato técnico**: añade `AudioCaptureController.onRecorderError(cause: Throwable): CaptureState`, exclusión mutua `consuming` + `discardRequestedDuringConsume` + fallback `purgeOrphans()` si `delete()` falla en `consumeAndDelete`; `AndroidAudioRecorder` valida `AUDIOFOCUS_REQUEST_GRANTED`, notifica `onError` y libera `AudioRecord` solo tras cierre ordenado del lector; `FileEphemeralAudioStore.create()` exige `createNewFile()`; `MainActivity` guarda doble toque, oculta rutas internas, limpia `statusNote` y preserva `AUDIO_FOCUS_LOST` en `onStop` cuando `!isFinishing` (limpiando en `onDestroy`).
+- **Archivos permitidos**: `core/src/main/kotlin/dev/dictaai/core/audio/{AudioCaptureModels,EphemeralAudioStore,AudioCaptureController}.kt`, `app/src/main/kotlin/dev/dictaai/audio/{FileEphemeralAudioStore,AndroidAudioRecorder}.kt`, `app/src/main/kotlin/dev/dictaai/MainActivity.kt` · **Patrón**: `core/src/main/kotlin/dev/dictaai/core/repository/DictationHistoryRepository.kt`
+- **Tests existentes del área**: `AudioCaptureControllerTest.kt` (9), `FileEphemeralAudioStoreTest.kt` (3), `DictationHistoryRepositoryTest.kt` (1), `AppCoreSmokeTest.kt` (1).
+- **Orden de trabajo (correcciones `/revisar`)**:
+  1. [x] `R1` — Ampliar/ajustar tests aprobados (4 casos nuevos en `:core` + fix warning Nit #1 en `:app`) + nuevo ancla ROJO (`tester`) · Ancla: `93afd85`
+  2. [x] `R2` — Aplicar correcciones `🟡#1–#5` y `🟢#2,#3,#5` en `:core` y `:app` bajo candado (`trabajador`) · Impl: `df4c293`
+  3. [x] `R3` — Certificar VERDE + `lintDebug` + `assembleDebug` + `verificar-cierre.mjs` (`G1–G4`) + Verificación de Correcciones (`revisor` / `pro`)
+- **Riesgos y Seguridad**: `PRD.md` § 8 (0 audio residual, sin rutas en UI, sin carrera lectura/borrado) · **Setup de prueba**: `./gradlew :core:test :app:testDebugUnitTest` · **Skill**: `ninguna`
 
 ## 3. Trazabilidad (`G4`) y Evidencia Real (Tests aprobados en Pausa 2)
 
 | Criterio | Test / Recorrido / Eval (explicado en llano) | Estado |
 | :--- | :--- | :--- |
-| `C1` | T1–T2 `:core` (`ADV-Bordes-1`) + T10 `:app` — PCM 16 kHz, bordes `499/500 ms`, aviso `270 s`, tope duro `300 s`, `cacheDir/ephemeral_audio` | `VERDE` |
-| `C2` | T3 `:core` — corte por llamada (`AudioFocus`): conserva `>= 500 ms`, descarta `< 500 ms` | `VERDE` |
-| `C3` | T4–T9 `:core` + T11–T12 `:app` (`ADV-Bordes-2/3`, `ADV-Supuestos-1/2/3`) — reintento/borrado en `consumeAndDelete`, `cancel`, `discardPending`, sin doble sesión, permiso, `20 MiB`, fallos IO, anti path-traversal y `purgeOrphans` | `VERDE` |
+| `C1` | T1–T2 + borde exacto `300_000 ms` `:core` + T10 `:app` (0 warnings) | `VERDE` |
+| `C2` | T3 `:core` — `AudioFocus` (`>= 500 ms` / `< 500 ms`) + preservación en `onStop` no finalizante | `VERDE` |
+| `C3` | T4–T9 + 3 tests nuevos (`store.create()` error, `onRecorderError()`, exclusión mutua `consumeAndDelete`/`discardPending` + fallback `purgeOrphans`) `:core` + T11–T12 `:app` | `VERDE` |
 
-- **ROJO post-ancla**: `e9804e6` — `./gradlew :core:test :app:testDebugUnitTest` falló (`exit 1`, `:core:compileTestKotlin FAILED`, referencias no resueltas).
-- **VERDE + Build**: `./gradlew :core:test :app:testDebugUnitTest --rerun-tasks` (`BUILD SUCCESSFUL`, 14/14 tests incluyendo regresión vecina); `:app:lintDebug` (0 errores); `:app:assembleDebug` (`BUILD SUCCESSFUL`). · **UI / Manual**: pendiente en dispositivo físico ARM64.
-- **`verificar-cierre.mjs` (`G1–G4`)**: en verificación oficial con `--anchor e9804e6 --verify-red`.
+- **ROJO post-ancla**: `93afd85` — `./gradlew :core:test :app:testDebugUnitTest` falló (`exit 1`, `:core:compileTestKotlin FAILED`, `Unresolved reference 'onRecorderError'`).
+- **VERDE + Build**: `./gradlew :core:test :app:testDebugUnitTest --rerun-tasks` (18/18 tests en verde, 0 warnings); `:app:lintDebug` (0 errores); `:app:assembleDebug` (`BUILD SUCCESSFUL`). · **UI / Manual**: pendiente en dispositivo físico ARM64.
+- **`verificar-cierre.mjs` (`G1–G4`)**: en validación oficial con `--anchor 93afd85 --verify-red`.
 
 ## 4. Revisión (`/revisar`) y Notas
 
-- **Veredicto**: `pendiente`
-- **Observaciones / diferidas**: `ninguna`
+- **Veredicto**: `APROBADO CON OBSERVACIONES` (`2026-12-01` · `revisor` / `pro` · `0 🔴`, `5 🟡`, `5 🟢`) — *En corrección integral (`🟡#1–#5` y `🟢#1–#5`); pendiente Verificación de Correcciones.*
+- **Observaciones / diferidas**: `ninguna diferida (todas en corrección)`.
