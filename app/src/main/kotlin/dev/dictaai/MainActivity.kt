@@ -51,6 +51,7 @@ import dev.dictaai.core.stt.DownloadStartResult
 import dev.dictaai.core.stt.ModelInstallStatus
 import dev.dictaai.core.stt.SelectModelResult
 import dev.dictaai.core.stt.SttCatalogController
+import dev.dictaai.core.stt.SttCatalogPolicy
 import dev.dictaai.core.stt.SttCatalogSnapshot
 import dev.dictaai.core.stt.SttErrorMessages
 import dev.dictaai.core.stt.SttModelCatalogItem
@@ -61,10 +62,13 @@ import dev.dictaai.ui.theme.DictaTheme
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 private data class SttCatalogUiState(
     val snapshot: SttCatalogSnapshot = SttCatalogSnapshot(emptyList(), null),
@@ -74,7 +78,9 @@ private data class SttCatalogUiState(
 
 private object SttCatalogHolder {
     private val initLock = Any()
-    private val executor = Executors.newSingleThreadExecutor()
+    private val downloadExecutor = Executors.newSingleThreadExecutor()
+    private val controlExecutor = Executors.newSingleThreadExecutor()
+    private val progressThrottleNs = TimeUnit.MILLISECONDS.toNanos(150L)
 
     @Volatile
     private var controller: SttCatalogController? = null
@@ -86,84 +92,110 @@ private object SttCatalogHolder {
         if (controller != null) return
         synchronized(initLock) {
             if (controller != null) return
+            val policy = SttCatalogPolicy()
             val created = SttCatalogController(
                 storage = FileSttModelStorage(filesDir),
-                downloader = HttpsSttDownloader(),
+                downloader = HttpsSttDownloader(
+                    connectTimeoutMs = policy.connectTimeoutMs,
+                    readTimeoutMs = policy.readTimeoutMs,
+                ),
                 extractor = SafeTarBz2Extractor(),
+                policy = policy,
             )
             controller = created
-            val initialSnapshot = created.refreshIntegrity()
-            _uiState.value = SttCatalogUiState(snapshot = initialSnapshot)
+            refreshIntegrity()
+        }
+    }
+
+    fun refreshIntegrity() {
+        val current = controller ?: return
+        controlExecutor.execute {
+            val refreshedSnapshot = current.refreshIntegrity()
+            _uiState.update { it.copy(snapshot = refreshedSnapshot) }
         }
     }
 
     fun refreshSnapshot() {
         val current = controller ?: return
-        _uiState.value = _uiState.value.copy(snapshot = current.snapshot())
+        _uiState.update { it.copy(snapshot = current.snapshot()) }
     }
 
     fun requestDownload(modelId: String, onMeteredNetwork: Boolean, meteredConfirmed: Boolean) {
         val current = controller ?: return
-        _uiState.value = _uiState.value.copy(
-            pendingMeteredModelId = null,
-            catalogMessage = null,
-        )
-        executor.execute {
+        _uiState.update {
+            it.copy(
+                pendingMeteredModelId = null,
+                catalogMessage = null,
+            )
+        }
+        downloadExecutor.execute {
+            val lastProgressAtNs = AtomicLong(System.nanoTime() - progressThrottleNs)
             val result = current.startDownload(
                 modelId = modelId,
                 onMeteredNetwork = onMeteredNetwork,
                 meteredConfirmed = meteredConfirmed,
-                onProgress = { _, _ ->
-                    _uiState.value = _uiState.value.copy(snapshot = current.snapshot())
+                onProgress = { bytesRead, totalBytes ->
+                    val nowNs = System.nanoTime()
+                    val prevNs = lastProgressAtNs.get()
+                    val isFinal = totalBytes > 0L && bytesRead >= totalBytes
+                    if (isFinal || nowNs - prevNs >= progressThrottleNs) {
+                        if (lastProgressAtNs.compareAndSet(prevNs, nowNs) || isFinal) {
+                            _uiState.update { it.copy(snapshot = current.snapshot()) }
+                        }
+                    }
                 },
             )
             val updatedSnapshot = current.snapshot()
-            _uiState.value = when (result) {
-                is DownloadStartResult.Completed -> _uiState.value.copy(
-                    snapshot = updatedSnapshot,
-                    catalogMessage = "Modelo ${result.modelId} instalado y verificado.",
-                )
-                DownloadStartResult.AlreadyInstalled -> _uiState.value.copy(
-                    snapshot = updatedSnapshot,
-                    catalogMessage = "El modelo ya está instalado.",
-                )
-                is DownloadStartResult.AlreadyDownloading -> _uiState.value.copy(
-                    snapshot = updatedSnapshot,
-                    catalogMessage = "Ya hay una descarga en curso (${result.modelId}).",
-                )
-                DownloadStartResult.MeteredConfirmationRequired -> _uiState.value.copy(
-                    snapshot = updatedSnapshot,
-                    pendingMeteredModelId = modelId,
-                )
-                DownloadStartResult.ModelNotFound -> _uiState.value.copy(
-                    snapshot = updatedSnapshot,
-                    catalogMessage = "El modelo solicitado no existe en el catálogo.",
-                )
-                DownloadStartResult.Cancelled -> _uiState.value.copy(
-                    snapshot = updatedSnapshot,
-                    catalogMessage = "Descarga cancelada.",
-                )
-                is DownloadStartResult.Failed -> _uiState.value.copy(
-                    snapshot = updatedSnapshot,
-                    catalogMessage = SttErrorMessages.formatCatalogError(result.error),
-                )
+            _uiState.update { state ->
+                when (result) {
+                    is DownloadStartResult.Completed -> state.copy(
+                        snapshot = updatedSnapshot,
+                        catalogMessage = "Modelo ${result.modelId} instalado y verificado.",
+                    )
+                    DownloadStartResult.AlreadyInstalled -> state.copy(
+                        snapshot = updatedSnapshot,
+                        catalogMessage = "El modelo ya está instalado.",
+                    )
+                    is DownloadStartResult.AlreadyDownloading -> state.copy(
+                        snapshot = updatedSnapshot,
+                        catalogMessage = "Ya hay una descarga en curso (${result.modelId}).",
+                    )
+                    DownloadStartResult.MeteredConfirmationRequired -> state.copy(
+                        snapshot = updatedSnapshot,
+                        pendingMeteredModelId = modelId,
+                    )
+                    DownloadStartResult.ModelNotFound -> state.copy(
+                        snapshot = updatedSnapshot,
+                        catalogMessage = "El modelo solicitado no existe en el catálogo.",
+                    )
+                    DownloadStartResult.Cancelled -> state.copy(
+                        snapshot = updatedSnapshot,
+                        catalogMessage = "Descarga cancelada.",
+                    )
+                    is DownloadStartResult.Failed -> state.copy(
+                        snapshot = updatedSnapshot,
+                        catalogMessage = SttErrorMessages.formatCatalogError(result.error),
+                    )
+                }
             }
         }
     }
 
     fun dismissMeteredDialog() {
-        _uiState.value = _uiState.value.copy(pendingMeteredModelId = null)
+        _uiState.update { it.copy(pendingMeteredModelId = null) }
     }
 
     fun cancelDownload() {
         val current = controller ?: return
-        current.cancelDownload()
-        _uiState.value = _uiState.value.copy(snapshot = current.snapshot())
+        controlExecutor.execute {
+            current.cancelDownload()
+            _uiState.update { it.copy(snapshot = current.snapshot()) }
+        }
     }
 
     fun selectActiveModel(modelId: String) {
         val current = controller ?: return
-        executor.execute {
+        controlExecutor.execute {
             val result = current.selectActiveModel(modelId)
             val updatedSnapshot = current.snapshot()
             val message = when (result) {
@@ -173,16 +205,18 @@ private object SttCatalogHolder {
                 SelectModelResult.BusyDownloading -> "Espera a que termine la descarga actual."
                 SelectModelResult.ModelCorrupted -> "El modelo está dañado; vuelve a descargarlo."
             }
-            _uiState.value = _uiState.value.copy(
-                snapshot = updatedSnapshot,
-                catalogMessage = message,
-            )
+            _uiState.update {
+                it.copy(
+                    snapshot = updatedSnapshot,
+                    catalogMessage = message,
+                )
+            }
         }
     }
 
     fun deleteModel(modelId: String) {
         val current = controller ?: return
-        executor.execute {
+        controlExecutor.execute {
             val result = current.deleteModel(modelId)
             val updatedSnapshot = current.snapshot()
             val message = when (result) {
@@ -192,10 +226,12 @@ private object SttCatalogHolder {
                 DeleteModelResult.BlockedWhileDownloading -> "Cancela la descarga en curso antes de borrar."
                 DeleteModelResult.StorageError -> "No se pudo eliminar el modelo del almacenamiento."
             }
-            _uiState.value = _uiState.value.copy(
-                snapshot = updatedSnapshot,
-                catalogMessage = message,
-            )
+            _uiState.update {
+                it.copy(
+                    snapshot = updatedSnapshot,
+                    catalogMessage = message,
+                )
+            }
         }
     }
 }

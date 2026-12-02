@@ -36,7 +36,12 @@ class HttpUrlConnectionTransport : HttpTransport {
             requestMethod = "GET"
             setRequestProperty("Accept-Encoding", "identity")
         }
-        connection.connect()
+        try {
+            connection.connect()
+        } catch (t: Throwable) {
+            runCatching { connection.disconnect() }
+            throw t
+        }
         return object : HttpResponseHandle {
             override val statusCode: Int
                 get() = connection.responseCode
@@ -175,54 +180,100 @@ class HttpsSttDownloader(
         isCancelled: () -> Boolean,
         onBytesRead: (Long) -> Unit,
     ): ArtifactDownloadOutcome {
-        destFile.parentFile?.mkdirs()
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(BUFFER_SIZE)
         var totalRead = 0L
+        var input: InputStream? = null
+        var output: FileOutputStream? = null
+        var verified = false
 
         try {
-            handle.bodyStream().use { input ->
-                FileOutputStream(destFile).use { output ->
-                    while (true) {
-                        if (isCancelled()) {
-                            return ArtifactDownloadOutcome.Cancelled
-                        }
-                        val remainingPlusOne = ((expectedBytes - totalRead) + 1L)
-                            .coerceIn(1L, buffer.size.toLong())
-                            .toInt()
-                        val bytesRead = input.read(buffer, 0, remainingPlusOne)
-                        if (bytesRead == -1) break
+            val parentReady = try {
+                destFile.parentFile?.let { parent ->
+                    parent.exists() || parent.mkdirs() || parent.isDirectory
+                } ?: true
+            } catch (e: IOException) {
+                return ArtifactDownloadOutcome.Failed(mapIoError(e, defaultError = CatalogError.STORAGE_IO_ERROR))
+            }
+            if (!parentReady) {
+                return ArtifactDownloadOutcome.Failed(CatalogError.STORAGE_IO_ERROR)
+            }
 
-                        totalRead += bytesRead
-                        if (totalRead > expectedBytes) {
-                            return ArtifactDownloadOutcome.Failed(CatalogError.SIZE_MISMATCH)
-                        }
-
-                        output.write(buffer, 0, bytesRead)
-                        digest.update(buffer, 0, bytesRead)
-                        onBytesRead(totalRead)
-                    }
+            input = try {
+                handle.bodyStream()
+            } catch (e: IOException) {
+                return if (isCancelled()) {
+                    ArtifactDownloadOutcome.Cancelled
+                } else {
+                    ArtifactDownloadOutcome.Failed(CatalogError.NETWORK_ERROR)
                 }
             }
-        } catch (e: IOException) {
-            return if (isCancelled()) {
-                ArtifactDownloadOutcome.Cancelled
-            } else {
-                ArtifactDownloadOutcome.Failed(mapIoError(e, defaultError = CatalogError.NETWORK_ERROR))
+
+            output = try {
+                FileOutputStream(destFile)
+            } catch (e: IOException) {
+                return ArtifactDownloadOutcome.Failed(mapIoError(e, defaultError = CatalogError.STORAGE_IO_ERROR))
+            }
+
+            while (true) {
+                if (isCancelled()) {
+                    return ArtifactDownloadOutcome.Cancelled
+                }
+                val remainingPlusOne = ((expectedBytes - totalRead) + 1L)
+                    .coerceIn(1L, buffer.size.toLong())
+                    .toInt()
+                val bytesRead = try {
+                    input.read(buffer, 0, remainingPlusOne)
+                } catch (e: IOException) {
+                    return if (isCancelled()) {
+                        ArtifactDownloadOutcome.Cancelled
+                    } else {
+                        ArtifactDownloadOutcome.Failed(CatalogError.NETWORK_ERROR)
+                    }
+                }
+                if (bytesRead == -1) break
+
+                totalRead += bytesRead
+                if (totalRead > expectedBytes) {
+                    return ArtifactDownloadOutcome.Failed(CatalogError.SIZE_MISMATCH)
+                }
+
+                try {
+                    output.write(buffer, 0, bytesRead)
+                } catch (e: IOException) {
+                    return ArtifactDownloadOutcome.Failed(mapIoError(e, defaultError = CatalogError.STORAGE_IO_ERROR))
+                }
+                digest.update(buffer, 0, bytesRead)
+                onBytesRead(totalRead)
+            }
+
+            try {
+                output.flush()
+                output.close()
+                output = null
+            } catch (e: IOException) {
+                return ArtifactDownloadOutcome.Failed(mapIoError(e, defaultError = CatalogError.STORAGE_IO_ERROR))
+            }
+
+            if (isCancelled()) {
+                return ArtifactDownloadOutcome.Cancelled
+            }
+            if (totalRead != expectedBytes) {
+                return ArtifactDownloadOutcome.Failed(CatalogError.SIZE_MISMATCH)
+            }
+            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+            if (!actualSha.equals(expectedSha256Hex, ignoreCase = true)) {
+                return ArtifactDownloadOutcome.Failed(CatalogError.CHECKSUM_MISMATCH)
+            }
+            verified = true
+            return ArtifactDownloadOutcome.Verified
+        } finally {
+            runCatching { output?.close() }
+            runCatching { input?.close() }
+            if (!verified) {
+                runCatching { destFile.delete() }
             }
         }
-
-        if (isCancelled()) {
-            return ArtifactDownloadOutcome.Cancelled
-        }
-        if (totalRead != expectedBytes) {
-            return ArtifactDownloadOutcome.Failed(CatalogError.SIZE_MISMATCH)
-        }
-        val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-        if (!actualSha.equals(expectedSha256Hex, ignoreCase = true)) {
-            return ArtifactDownloadOutcome.Failed(CatalogError.CHECKSUM_MISMATCH)
-        }
-        return ArtifactDownloadOutcome.Verified
     }
 
     private fun isValidHttpsUrl(rawUrl: String): Boolean {

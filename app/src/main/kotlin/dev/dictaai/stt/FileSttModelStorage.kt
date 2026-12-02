@@ -79,7 +79,15 @@ class FileSttModelStorage(private val filesDir: File) : SttModelStorage {
             return false
         }
 
-        if (!moveAtomicWithFallback(stagingDir, targetDir)) {
+        val movedStaging = try {
+            moveAtomicWithFallback(stagingDir, targetDir)
+        } catch (e: IOException) {
+            if (hadExisting && backupDir.exists()) {
+                runCatching { moveAtomicWithFallback(backupDir, targetDir) }
+            }
+            throw e
+        }
+        if (!movedStaging) {
             if (hadExisting && backupDir.exists()) {
                 moveAtomicWithFallback(backupDir, targetDir)
             }
@@ -159,17 +167,21 @@ class FileSttModelStorage(private val filesDir: File) : SttModelStorage {
             )
             true
         } catch (_: AtomicMoveNotSupportedException) {
-            try {
-                Files.move(
-                    source.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-                true
-            } catch (_: Throwable) {
-                false
-            }
-        } catch (_: Throwable) {
+            moveWithReplaceFallback(source, target)
+        } catch (_: UnsupportedOperationException) {
+            moveWithReplaceFallback(source, target)
+        }
+    }
+
+    private fun moveWithReplaceFallback(source: File, target: File): Boolean {
+        return try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+            true
+        } catch (_: UnsupportedOperationException) {
             source.renameTo(target)
         }
     }

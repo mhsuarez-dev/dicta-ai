@@ -97,6 +97,15 @@ class SafeTarBz2Extractor : SttArchiveExtractor {
                                 return ArchiveExtractOutcome.Failed(CatalogError.ARCHIVE_UNSAFE)
                             }
 
+                            if (entry.isSymbolicLink ||
+                                entry.isLink ||
+                                entry.isFIFO ||
+                                entry.isCharacterDevice ||
+                                entry.isBlockDevice ||
+                                entry.isSparse
+                            ) {
+                                return ArchiveExtractOutcome.Failed(CatalogError.ARCHIVE_UNSAFE)
+                            }
                             if (!entry.isDirectory && !entry.isFile) {
                                 return ArchiveExtractOutcome.Failed(CatalogError.ARCHIVE_UNSAFE)
                             }
