@@ -26,7 +26,7 @@ class FileEphemeralAudioStoreTest {
 
         assertTrue(createdFile.exists())
         assertTrue(createdFile.isFile)
-        assertEquals(expectedDir, createdFile.parentFile.canonicalFile)
+        assertEquals(expectedDir, createdFile.parentFile?.canonicalFile)
         assertEquals("${handle.audioId}.pcm", createdFile.name)
         assertEquals(AudioFormatSpec(), handle.format)
         assertTrue(store.availableBytes() > 0L)

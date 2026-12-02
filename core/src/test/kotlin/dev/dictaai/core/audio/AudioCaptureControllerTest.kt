@@ -300,14 +300,112 @@ class AudioCaptureControllerTest {
         assertTrue(store.activeIds().isEmpty())
     }
 
+    @Test
+    fun `corta automaticamente en el borde exacto de 300000 ms`() {
+        val store = FakeEphemeralAudioStore()
+        val recorder = FakeAudioRecorderPort()
+        val controller = AudioCaptureController(store, recorder)
+
+        val started = controller.start(hasMicPermission = true) as CaptureStartResult.Started
+        val exactStop = controller.onTick(300_000L)
+
+        val expectedCompleted = CaptureState.Completed(
+            handle = store.resolve(started.audioId),
+            durationMs = 300_000L,
+            stopReason = StopReason.MAX_DURATION_REACHED,
+        )
+        assertEquals(expectedCompleted, exactStop)
+        assertEquals(expectedCompleted, controller.state)
+        assertEquals(1, recorder.stopCalls)
+        assertTrue(store.exists(started.audioId))
+    }
+
+    @Test
+    fun `fallo IOException en store create pasa a Failed STORAGE_IO_ERROR sin iniciar grabador`() {
+        val store = FakeEphemeralAudioStore().apply {
+            createFailure = IOException("no se pudo crear archivo")
+        }
+        val recorder = FakeAudioRecorderPort()
+        val controller = AudioCaptureController(store, recorder)
+
+        val result = controller.start(hasMicPermission = true)
+
+        assertEquals(CaptureStartResult.Failed(CaptureError.STORAGE_IO_ERROR), result)
+        assertEquals(CaptureState.Failed(CaptureError.STORAGE_IO_ERROR), controller.state)
+        assertEquals(0, recorder.startCalls)
+    }
+
+    @Test
+    fun `onRecorderError en medio de grabacion detiene grabador borra parcial y pasa a Failed`() {
+        val store = FakeEphemeralAudioStore()
+        val recorder = FakeAudioRecorderPort()
+        val controller = AudioCaptureController(store, recorder)
+
+        val first = controller.start(hasMicPermission = true) as CaptureStartResult.Started
+        controller.onTick(1_500L)
+        controller.onRecorderError(IOException("disco lleno"))
+
+        assertEquals(1, recorder.stopCalls)
+        assertFalse(store.exists(first.audioId))
+        assertTrue(store.activeIds().isEmpty())
+        assertEquals(CaptureState.Failed(CaptureError.STORAGE_IO_ERROR), controller.state)
+
+        val second = controller.start(hasMicPermission = true) as CaptureStartResult.Started
+        controller.onTick(2_000L)
+        controller.onRecorderError(IllegalStateException("mic fail"))
+
+        assertEquals(2, recorder.stopCalls)
+        assertFalse(store.exists(second.audioId))
+        assertTrue(store.activeIds().isEmpty())
+        assertEquals(CaptureState.Failed(CaptureError.RECORDER_ERROR), controller.state)
+    }
+
+    @Test
+    fun `consumeAndDelete bloquea doble consumo concurrente difiere discardPending y usa purgeOrphans si delete falla`() {
+        val store = FakeEphemeralAudioStore()
+        val recorder = FakeAudioRecorderPort()
+        val controller = AudioCaptureController(store, recorder)
+
+        val first = controller.start(hasMicPermission = true) as CaptureStartResult.Started
+        controller.onTick(1_000L)
+        controller.stop()
+
+        assertThrows(RuntimeException::class.java) {
+            controller.consumeAndDelete<Unit> { handle ->
+                assertThrows(IllegalStateException::class.java) {
+                    controller.consumeAndDelete { "reentrante" }
+                }
+                controller.discardPending()
+                assertTrue(store.exists(handle.audioId))
+                throw RuntimeException("fallo dentro del consumidor")
+            }
+        }
+        assertFalse(store.exists(first.audioId))
+        assertEquals(CaptureState.Idle, controller.state)
+
+        val second = controller.start(hasMicPermission = true) as CaptureStartResult.Started
+        controller.onTick(1_200L)
+        controller.stop()
+        store.deleteReturnsFalse = true
+
+        val output = controller.consumeAndDelete { handle -> "ok:${handle.audioId}" }
+        assertEquals("ok:${second.audioId}", output)
+        assertTrue(store.purgeOrphansCalls >= 1)
+        assertEquals(CaptureState.Idle, controller.state)
+    }
+
     private class FakeEphemeralAudioStore(
         var freeBytes: Long = 100_000_000L,
     ) : EphemeralAudioStore {
         private var nextSeq = 1
         private val files = linkedMapOf<String, EphemeralAudioHandle>()
         val createdIds = mutableListOf<String>()
+        var createFailure: Throwable? = null
+        var deleteReturnsFalse: Boolean = false
+        var purgeOrphansCalls: Int = 0
 
         override fun create(): EphemeralAudioHandle {
+            createFailure?.let { throw it }
             val id = "audio-${nextSeq++}"
             val handle = EphemeralAudioHandle(
                 audioId = id,
@@ -324,12 +422,14 @@ class AudioCaptureControllerTest {
         }
 
         override fun delete(audioId: String): Boolean {
+            if (deleteReturnsFalse) return false
             return files.remove(audioId) != null
         }
 
         override fun availableBytes(): Long = freeBytes
 
         override fun purgeOrphans(): Int {
+            purgeOrphansCalls++
             val count = files.size
             files.clear()
             return count
