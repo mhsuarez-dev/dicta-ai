@@ -23,7 +23,7 @@
 | Bloque / Feature | Estado (`pendiente` / `en curso` / `hecho y probado` / `reabierta`) | Documento / Evidencia |
 | :--- | :--- | :--- |
 | Bloque 1 — Esqueleto Android + núcleo `:core` + historial Local-First + arnés | hecho y probado | `:core:test` + `:app:testDebugUnitTest` + `:app:assembleDebug` + `:app:lintDebug` |
-| Bloque 2 — Captura efímera (5 min) + catálogo STT 100% local | en curso (2A captura efímera hecho y probado; 2B catálogo + STT pendiente) | `tasks/captura-efimera.md` (`e9804e6` / `d9c23c0`) |
+| Bloque 2 — Captura efímera (5 min) + catálogo STT 100% local | en curso (2A captura efímera cerrada y revisada — APROBADO; 2B catálogo + STT pendiente) | `tasks/captura-efimera.md` (`93afd85` / `df4c293` / `ecc05a6`) |
 | Bloque 3 — Botón flotante + Accesibilidad (cursor, sin contraseñas, Gboard) + historial | pendiente | `docs/PRD.md` § 5 |
 | Bloque 4 — Catálogo mini-LLM local (pulido acotado secuencial) | pendiente | `docs/PRD.md` § 5 |
 | Bloque 5 — Conectores BYOK solo pulido LLM (HTTPS estricto + Keystore) | pendiente | `docs/PRD.md` § 5 |
@@ -32,12 +32,12 @@
 
 - `[sin efecto visible]` Arranque documental (`docs/PRD.md`, `AGENTS.md`, `MEMORY.md`, 5 agentes en `.agents/agents/`).
 - `[feature]` Esqueleto mínimo funcional Android (`:app` + `:core` JVM puro, `allowBackup=false`, HTTPS estricto, tests en verde y arnés determinista `.agents/scripts/` + hooks Git + `.agents/hooks.json`).
-- `[feature]` Bloque 2A: captura de audio efímera PCM 16 kHz (`AudioCaptureController` en `:core`, `FileEphemeralAudioStore` + `AndroidAudioRecorder` + permiso `RECORD_AUDIO` + purga de huérfanos y panel de prueba en `:app`).
+- `[feature]` Bloque 2A: captura de audio efímera PCM 16 kHz (`AudioCaptureController` en `:core`, `FileEphemeralAudioStore` + `AndroidAudioRecorder` + permiso `RECORD_AUDIO` + purga de huérfanos y panel de prueba en `:app`) — auditado con `/revisar` (`APROBADO`, `0 🔴`, `0 🟡`).
 
 ## Última Sesión y Próximos Pasos
 
-- **Última sesión** (`2026-12-01`): Spike técnico STT (`sherpa-onnx` + Whisper/Moonshine) y **Bloque 2A (captura efímera)** completados y verificados en verde (14/14 tests `:core` + `:app`, `:app:lintDebug` 0 errores, `:app:assembleDebug` OK).
-- **Siguiente paso**: Ejecutar `/revisar` sobre Bloque 2A o continuar con **Bloque 2B** (manifiesto embebido SHA-256 + descarga de catálogo STT + integración `sherpa-onnx` offline) vía `/trabajar`.
+- **Última sesión** (`2026-12-01`): Spike técnico STT (`sherpa-onnx` + Whisper/Moonshine), **Bloque 2A (captura efímera)** y `/revisar` completados con veredicto **`APROBADO`** (`0 🔴`, `0 🟡`, 18/18 tests `:core` + `:app`, 0 warnings, `:app:lintDebug` 0 errores, `:app:assembleDebug` OK, `verificar-cierre.mjs` `PASA`).
+- **Siguiente paso**: Hacer `push` de `main` (si el usuario lo autoriza) y continuar con **Bloque 2B** (manifiesto embebido SHA-256 + descarga de catálogo STT + integración `sherpa-onnx` offline) vía `/trabajar`.
 
 ## Pendientes de Control
 
