@@ -1,7 +1,7 @@
 # Feature: Bloque 2C — Motor `sherpa-onnx` + Transcripción Offline + Historial Local
 
-- **Estado**: `cerrada (sin /revisar)`
-- **Riesgo**: `Medio` — *Motivo*: integra motor nativo JNI (`sherpa-onnx` AAR con SHA-256), ciclo de vida de audio efímero (privacidad), memoria RAM en gama media-baja y persistencia local de historial.
+- **Estado**: `reabierta`
+- **Riesgo**: `Alto` — *Motivo*: subido en `/revisar` (manejo de audio/historial sensible + binario JNI `sherpa-onnx-2.0.3.aar` de 132 MB).
 - **Ruta y Estrategia**: `Con flujo` · `Tests formales` (`:core:test`, `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`)
 
 ## 1. Intent (El *para qué*, sin solución)
@@ -48,11 +48,11 @@
 | `C3` | `FileDictationHistoryRepositoryTest` (persistencia atómica entre reinicios, orden reciente primero, borrar/limpiar, `ADV-SABOTEADOR-3` JSON corrupto) | `VERDE` |
 | `C3` | `FileSttModelStorageLocatorTest` + `SherpaOnnxConfigTest` (`resolveInstalledDir` seguro, `ADV-SABOTEADOR-3` carpeta borrada en disco, mapeo Whisper y Moonshine v2 sin JNI) | `VERDE` |
 
-- **ROJO post-ancla**: `832cd87` → `./gradlew :core:test :app:testDebugUnitTest` falló en `:core:compileTestKotlin` por símbolos no implementados (`exit code 1`).
-- **VERDE + Build**: `54/54` tests en verde (`35` en `:core`, `19` en `:app`), `:app:lintDebug` 0 errores, `:app:assembleDebug` OK (`sherpa-onnx-2.0.3.aar` SHA-256 verificado, `arm64-v8a`). · **UI / Manual**: benchmark físico en dispositivo 4 GB pendiente.
-- **`verificar-cierre.mjs` (`G1–G4`)**: `PASA` *(verificado sobre ancla `832cd87`)*
+- **ROJO post-ancla**: `832cd87` (`exit code 1`); correcciones `face874` → falló `:core:compileTestKotlin` y `:app:compileDebugUnitTestKotlin` (`exit code 1`).
+- **VERDE + Build**: `60/60` tests en verde (`37` en `:core`, `23` en `:app`), `:core:test --offline` OK, `:app:lintDebug` 0 errores, `:app:assembleDebug` OK (`sherpa-onnx-2.0.3.aar` SHA-256 verificado, `arm64-v8a`). · **UI / Manual**: benchmark físico en dispositivo 4 GB pendiente.
+- **`verificar-cierre.mjs` (`G1–G4`)**: `PASA` *(ancla inicial `832cd87` y ancla de correcciones `face874`)*
 
 ## 4. Revisión (`/revisar`) y Notas
 
-- **Veredicto**: `pendiente` (`2026-12-02`)
-- **Observaciones / diferidas**: `ninguna`
+- **Veredicto**: `APROBADO CON OBSERVACIONES` (`2026-12-02`, riesgo subido a `Alto`: `0 🔴`, `5 🟡`, `4 🟢`) → correcciones aplicadas en `face874` / `be69763` (verificación de correcciones en curso).
+- **Observaciones / diferidas**: `ninguna` (las 5 `🟡` y 4 `🟢` fueron corregidas en `be69763`)

@@ -45,4 +45,4 @@
 
 - **Scoping estático**: enumerar todas las rutas editables del `trabajador` antes de delegar (`~/.ai-dev/APRENDIZAJES.md`).
 - **Memoria gama media-baja**: nunca mantener STT y mini-LLM cargados simultáneamente en RAM.
-- **Concurrencia UI/I/O**: mutar `MutableStateFlow` siempre con `.update {}` y no compartir un `SingleThreadExecutor` entre I/O largo y acciones rápidas de UI.
+- **Concurrencia UI/I/O**: mutar `MutableStateFlow` siempre con `.update {}`, no compartir un `SingleThreadExecutor` entre I/O largo y acciones rápidas de UI, y nunca ejecutar I/O de disco ni locks compartidos con background en el hilo principal de UI.
