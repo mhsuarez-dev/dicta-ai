@@ -1,0 +1,64 @@
+package dev.dictaai.core.dictation
+
+data class TargetFieldFingerprint(
+    val packageName: String,
+    val windowId: Int,
+    val fieldKey: String,
+)
+
+data class TargetFieldSnapshot(
+    val isEditable: Boolean,
+    val isSensitive: Boolean,
+    val fingerprint: TargetFieldFingerprint?,
+    val existingText: String? = null,
+    val selectionStart: Int = -1,
+    val selectionEnd: Int = -1,
+    val isShowingHintText: Boolean = false,
+)
+
+sealed interface TextInsertionPlan {
+    data class DirectInsert(
+        val fullText: String,
+        val cursorPosition: Int,
+    ) : TextInsertionPlan
+
+    data class FallbackRequired(
+        val reason: String,
+    ) : TextInsertionPlan
+}
+
+data class GlobalDictationPermissions(
+    val hasMic: Boolean = false,
+    val hasOverlay: Boolean = false,
+    val hasAccessibility: Boolean = false,
+    val hasNotifications: Boolean = false,
+    val hasActiveModel: Boolean = false,
+)
+
+sealed interface FloatingDictationState {
+    data object Idle : FloatingDictationState
+
+    data class Recording(
+        val elapsedMs: Long,
+        val warningFiveMin: Boolean,
+    ) : FloatingDictationState
+
+    data object Transcribing : FloatingDictationState
+
+    data class Notice(
+        val message: String,
+        val isError: Boolean = false,
+    ) : FloatingDictationState
+}
+
+interface TargetFocusPort {
+    fun currentFocusedField(): TargetFieldSnapshot?
+    fun isAccessibilityActive(): Boolean
+    fun insertText(expected: TargetFieldFingerprint, newText: String, cursorEnd: Int): Boolean
+}
+
+interface ClipboardFallbackPort {
+    fun copySensitive(text: String)
+    fun scheduleClearAfter(delayMs: Long, expectedText: String)
+    fun cancelPendingClear()
+}

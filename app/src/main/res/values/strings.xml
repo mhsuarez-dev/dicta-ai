@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">dicta-ai</string>
+    <string name="accessibility_service_label">dicta-ai (inserción de dictado)</string>
+    <string name="accessibility_service_description">Inserta el texto dictado en el campo donde está tu cursor (compatible con Gboard). No lee contraseñas, PIN ni otras pantallas, ni envía tu audio a internet.</string>
+    <string name="floating_idle_label">🎙 Dictar</string>
+    <string name="floating_recording_label">⏹ %1$s</string>
+    <string name="floating_transcribing_label">⏳ Transcribiendo…</string>
+    <string name="floating_cancel_cd">Cancelar dictado</string>
+    <string name="floating_channel_name">Dictado flotante</string>
+    <string name="floating_channel_description">Mantiene activo el botón flotante de dictado por voz offline.</string>
+    <string name="floating_notification_title">dicta-ai activo</string>
+    <string name="floating_notification_text">Botón flotante listo para dictar offline.</string>
+    <string name="floating_notification_stop">Detener</string>
 </resources>
