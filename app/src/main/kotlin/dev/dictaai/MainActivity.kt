@@ -55,13 +55,18 @@ class MainActivity : ComponentActivity() {
             context = applicationContext,
             onAudioFocusLost = {
                 runOnUiThread {
-                    captureState = captureController.onAudioFocusLost()
+                    val updated = captureController.onAudioFocusLost()
+                    captureState = updated
+                    if (updated !is CaptureState.Recording) statusNote = null
                 }
             },
             onError = { err ->
                 runOnUiThread {
-                    captureState = captureController.onRecorderError(err)
-                    statusNote = "Error de captura: ${err.message ?: "fallo de micrófono"}"
+                    val updated = captureController.onRecorderError(err)
+                    captureState = updated
+                    if (updated is CaptureState.Failed) {
+                        statusNote = "Error de captura: ${updated.error}"
+                    }
                 }
             },
         )
@@ -85,7 +90,9 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onStop = {
-                        captureState = captureController.stop()
+                        val updated = captureController.stop()
+                        captureState = updated
+                        if (updated !is CaptureState.Recording) statusNote = null
                     },
                     onCancel = {
                         captureState = captureController.cancel()
@@ -94,6 +101,7 @@ class MainActivity : ComponentActivity() {
                     onTick = { elapsedMs ->
                         val updated = captureController.onTick(elapsedMs)
                         captureState = updated
+                        if (updated !is CaptureState.Recording) statusNote = null
                         updated
                     },
                     onSimulateTranscribe = {
@@ -146,7 +154,7 @@ class MainActivity : ComponentActivity() {
                     statusNote = null
                 }
             }
-            else -> Unit
+            else -> statusNote = null
         }
         captureState = captureController.state
     }

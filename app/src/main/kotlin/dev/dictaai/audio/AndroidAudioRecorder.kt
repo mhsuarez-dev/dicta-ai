@@ -26,6 +26,7 @@ class AndroidAudioRecorder(
         val record: AudioRecord,
     ) {
         val lock = Any()
+        val recording = AtomicBoolean(true)
         var thread: Thread? = null
         var stopRequested = false
         var readerFinished = false
@@ -51,14 +52,14 @@ class AndroidAudioRecorder(
         }
     }
 
-    private val recording = AtomicBoolean(false)
     private val writeError = AtomicReference<Throwable?>(null)
+    @Volatile
     private var activeSession: RecordingSession? = null
     private var focusRequest: AudioFocusRequest? = null
     private val audioManager = context.getSystemService(AudioManager::class.java)
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        if (!recording.get()) return@OnAudioFocusChangeListener
+        if (activeSession?.recording?.get() != true) return@OnAudioFocusChangeListener
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
@@ -102,12 +103,10 @@ class AndroidAudioRecorder(
             throw t
         }
         writeError.set(null)
-        recording.set(true)
 
         try {
             record.startRecording()
         } catch (t: Throwable) {
-            recording.set(false)
             abandonFocus()
             record.release()
             throw t
@@ -120,18 +119,18 @@ class AndroidAudioRecorder(
             var pendingError: Throwable? = null
             try {
                 FileOutputStream(handle.absolutePath).use { output ->
-                    while (recording.get()) {
+                    while (session.recording.get()) {
                         val read = record.read(buffer, 0, buffer.size)
                         if (read > 0) {
                             output.write(buffer, 0, read)
-                        } else if (read < 0 && recording.get()) {
+                        } else if (read < 0 && session.recording.get()) {
                             throw IllegalStateException("Error AudioRecord.read: $read")
                         }
                     }
                     output.flush()
                 }
             } catch (t: Throwable) {
-                if (recording.compareAndSet(true, false)) {
+                if (session.recording.compareAndSet(true, false)) {
                     writeError.compareAndSet(null, t)
                     runCatching { record.stop() }
                     pendingError = t
@@ -148,9 +147,9 @@ class AndroidAudioRecorder(
     }
 
     override fun stop() {
-        recording.set(false)
         val session = activeSession
         activeSession = null
+        session?.recording?.set(false)
 
         try {
             if (session != null) {
@@ -173,7 +172,7 @@ class AndroidAudioRecorder(
     }
 
     private fun requestFocus() {
-        val manager = audioManager ?: return
+        val manager = audioManager ?: throw IllegalStateException("AudioManager no disponible")
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
             .setAudioAttributes(
                 AudioAttributes.Builder()
