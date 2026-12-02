@@ -4,6 +4,7 @@ import dev.dictaai.core.audio.AudioCaptureController
 import dev.dictaai.core.audio.AudioFormatSpec
 import dev.dictaai.core.audio.AudioRecorderPort
 import dev.dictaai.core.audio.CaptureState
+import dev.dictaai.core.audio.DiscardReason
 import dev.dictaai.core.audio.EphemeralAudioHandle
 import dev.dictaai.core.audio.EphemeralAudioStore
 import dev.dictaai.core.model.DictationEntry
@@ -259,7 +260,7 @@ class GlobalDictationCoordinatorTest {
         assertFalse(Files.exists(audioPath))
         assertEquals(0, recFixture.engine.transcribeCalls)
         assertTrue(recFixture.focusPort.insertCalls.isEmpty())
-        assertEquals(CaptureState.Idle, recFixture.captureController.state)
+        assertEquals(CaptureState.Discarded(DiscardReason.USER_CANCELLED), recFixture.captureController.state)
 
         // Durante Transcribiendo: accesibilidad se desactiva -> NO inyecta pero sí guarda historial y borra audio
         val transFixture = createFixture()
@@ -328,7 +329,7 @@ class GlobalDictationCoordinatorTest {
         assertEquals(FloatingDictationState.Idle, cancelRecFixture.coordinator.onCancelRecording())
         assertFalse(Files.exists(cancelAudio))
         assertEquals(0, cancelRecFixture.engine.transcribeCalls)
-        assertEquals(CaptureState.Idle, cancelRecFixture.captureController.state)
+        assertEquals(CaptureState.Discarded(DiscardReason.USER_CANCELLED), cancelRecFixture.captureController.state)
 
         // 5. Transcribiendo + toque -> cancela transcripción; resultado STT tardío NO inyecta ni toca portapapeles ni historial
         val executor = Executors.newSingleThreadExecutor()
