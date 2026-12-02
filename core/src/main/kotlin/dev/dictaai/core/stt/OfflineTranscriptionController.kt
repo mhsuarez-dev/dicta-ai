@@ -219,38 +219,34 @@ class OfflineTranscriptionController(
 
     fun unloadEngine(): Boolean {
         synchronized(stateLock) {
+            pendingUnload.set(true)
             if (transcribing) {
-                pendingUnload.set(true)
                 return false
             }
         }
         if (!operationLock.tryLock()) {
-            synchronized(stateLock) {
-                pendingUnload.set(true)
-            }
             return false
         }
-        return try {
-            val active = synchronized(stateLock) {
+        val unloaded = try {
+            synchronized(stateLock) {
                 if (transcribing) {
                     pendingUnload.set(true)
-                    true
-                } else {
-                    pendingUnload.set(false)
-                    false
+                    return false
                 }
-            }
-            if (active) {
-                return false
+                pendingUnload.set(false)
             }
             if (engineLoaded) {
-                runCatching { engine.unload() }
+                engine.unload()
                 engineLoaded = false
             }
             true
         } finally {
             operationLock.unlock()
         }
+        if (pendingUnload.get()) {
+            unloadEngine()
+        }
+        return unloaded
     }
 
     fun <T> withEngineUnloaded(block: () -> T): T? {
