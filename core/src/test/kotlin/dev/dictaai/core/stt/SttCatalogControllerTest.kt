@@ -132,6 +132,7 @@ class SttCatalogControllerTest {
         assertTrue(storage.installedModels.contains("moonshine-base-es"))
 
         // ENOSPC / "No space left on device" en vuelo -> INSUFFICIENT_STORAGE limpiando staging
+        storage.freeBytes = EmbeddedSttManifest.findById("whisper-base")!!.diskRequiredBytes + margin
         downloader.onDownload = { _, _, _, _, _, _ ->
             throw IOException("write failed: No space left on device (ENOSPC)")
         }

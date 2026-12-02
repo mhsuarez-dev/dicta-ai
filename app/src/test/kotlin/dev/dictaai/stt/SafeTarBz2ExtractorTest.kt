@@ -255,12 +255,12 @@ class SafeTarBz2ExtractorTest {
                         for (spec in entries) {
                             when (spec) {
                                 is TarSpecEntry.Dir -> {
-                                    val entry = TarArchiveEntry(spec.name)
+                                    val entry = TarArchiveEntry(spec.name, true)
                                     tar.putArchiveEntry(entry)
                                     tar.closeArchiveEntry()
                                 }
                                 is TarSpecEntry.File -> {
-                                    val entry = TarArchiveEntry(spec.name)
+                                    val entry = TarArchiveEntry(spec.name, true)
                                     entry.size = spec.content.size.toLong()
                                     tar.putArchiveEntry(entry)
                                     tar.write(spec.content)
