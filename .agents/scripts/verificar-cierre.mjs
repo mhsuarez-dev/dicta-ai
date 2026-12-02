@@ -5,7 +5,7 @@
  *
  * Usage:
  *   node verificar-cierre.mjs --anchor <hash> [--test-cmd "<cmd>"] [--allowed "<regex>"]
- *                             [--feature tasks/<feature>.md] [--verify-red] [--no-tests]
+ *                             [--feature tasks/<feature>] [--verify-red] [--no-tests]
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -100,11 +100,23 @@ if (noTests || !anchor) {
   }
 }
 
-// G4: Automated traceability check on tasks/<feature>.md
+// G4: Automated traceability check on tasks/<feature>/plan.md (or legacy tasks/<feature>.md)
 if (featureFile) {
-  const fullFeature = path.isAbsolute(featureFile) ? featureFile : path.join(repoRoot, featureFile);
-  if (!fs.existsSync(fullFeature)) {
-    addGate("G4 Trazabilidad", "NO PASA", `No existe '${featureFile}'`);
+  let fullFeature = path.isAbsolute(featureFile) ? featureFile : path.join(repoRoot, featureFile);
+  let displayFeature = featureFile;
+  if (fs.existsSync(fullFeature) && fs.statSync(fullFeature).isDirectory()) {
+    const planCandidate = path.join(fullFeature, "plan.md");
+    const specCandidate = path.join(fullFeature, "spec.md");
+    if (fs.existsSync(planCandidate)) {
+      fullFeature = planCandidate;
+      displayFeature = path.join(featureFile, "plan.md").replace(/\\/g, "/");
+    } else if (fs.existsSync(specCandidate)) {
+      fullFeature = specCandidate;
+      displayFeature = path.join(featureFile, "spec.md").replace(/\\/g, "/");
+    }
+  }
+  if (!fs.existsSync(fullFeature) || fs.statSync(fullFeature).isDirectory()) {
+    addGate("G4 Trazabilidad", "NO PASA", `No existe '${featureFile}' ni '${featureFile}/plan.md'`);
   } else {
     const content = fs.readFileSync(fullFeature, "utf8");
     const tableRows = content
@@ -112,7 +124,7 @@ if (featureFile) {
       .filter((l) => /^\|\s*`?C\d+`?\s*\|/i.test(l.trim()));
 
     if (tableRows.length === 0) {
-      addGate("G4 Trazabilidad", "NO PASA", `Sin filas de criterios (| C1 | ... |) en ${featureFile}`);
+      addGate("G4 Trazabilidad", "NO PASA", `Sin filas de criterios (| C1 | ... |) en ${displayFeature}`);
     } else {
       const incomplete = tableRows.filter((row) => {
         const cols = row
@@ -123,14 +135,14 @@ if (featureFile) {
         return !status || /pendiente|rojo|fail|\[/.test(status);
       });
       if (incomplete.length === 0) {
-        addGate("G4 Trazabilidad", "PASA", `${tableRows.length}/${tableRows.length} criterios con evidencia en ${featureFile}`);
+        addGate("G4 Trazabilidad", "PASA", `${tableRows.length}/${tableRows.length} criterios con evidencia en ${displayFeature}`);
       } else {
-        addGate("G4 Trazabilidad", "NO PASA", `${incomplete.length} criterio(s) sin evidencia VERDE en ${featureFile}`);
+        addGate("G4 Trazabilidad", "NO PASA", `${incomplete.length} criterio(s) sin evidencia VERDE en ${displayFeature}`);
       }
     }
   }
 } else {
-  addGate("G4 Trazabilidad", "NO APLICA", "Pasa --feature tasks/<feature>.md para validación automática");
+  addGate("G4 Trazabilidad", "NO APLICA", "Pasa --feature tasks/<feature> para validación automática");
 }
 
 // Git authorship check (if ai-dev.expectedEmail is configured)
