@@ -14,6 +14,8 @@ class AudioCaptureController(
 ) {
     private val lock = Any()
     private var activeHandle: EphemeralAudioHandle? = null
+    private var consuming = false
+    private var discardRequestedDuringConsume = false
 
     @Volatile
     var state: CaptureState = CaptureState.Idle
@@ -45,7 +47,7 @@ class AudioCaptureController(
         try {
             recorder.start(handle)
         } catch (t: Throwable) {
-            runCatching { store.delete(handle.audioId) }
+            deleteWithFallback(handle.audioId)
             val error = if (t is IOException) CaptureError.STORAGE_IO_ERROR else CaptureError.RECORDER_ERROR
             state = CaptureState.Failed(error)
             return CaptureStartResult.Failed(error)
@@ -79,10 +81,21 @@ class AudioCaptureController(
         return finishRecording(current, current.elapsedMs, StopReason.AUDIO_FOCUS_LOST)
     }
 
+    fun onRecorderError(cause: Throwable): CaptureState = synchronized(lock) {
+        val current = state as? CaptureState.Recording ?: return state
+        runCatching { recorder.stop() }
+        deleteWithFallback(current.audioId)
+        activeHandle = null
+        val error = if (cause is IOException) CaptureError.STORAGE_IO_ERROR else CaptureError.RECORDER_ERROR
+        val failed = CaptureState.Failed(error)
+        state = failed
+        return failed
+    }
+
     fun cancel(): CaptureState = synchronized(lock) {
         val current = state as? CaptureState.Recording ?: return state
         runCatching { recorder.stop() }
-        runCatching { store.delete(current.audioId) }
+        deleteWithFallback(current.audioId)
         activeHandle = null
         val discarded = CaptureState.Discarded(DiscardReason.USER_CANCELLED)
         state = discarded
@@ -91,25 +104,41 @@ class AudioCaptureController(
 
     fun <T> consumeAndDelete(consumer: (EphemeralAudioHandle) -> T): T {
         val completed = synchronized(lock) {
-            state as? CaptureState.Completed
+            if (consuming) {
+                throw IllegalStateException("Consumo ya en curso")
+            }
+            val current = state as? CaptureState.Completed
                 ?: throw IllegalStateException("No hay audio completado para consumir")
+            consuming = true
+            discardRequestedDuringConsume = false
+            current
         }
-        val result = consumer(completed.handle)
-        synchronized(lock) {
-            if (state == completed) {
-                runCatching { store.delete(completed.handle.audioId) }
-                state = CaptureState.Idle
+        var succeeded = false
+        try {
+            val result = consumer(completed.handle)
+            succeeded = true
+            return result
+        } finally {
+            synchronized(lock) {
+                consuming = false
+                val shouldDelete = succeeded || discardRequestedDuringConsume
+                discardRequestedDuringConsume = false
+                if (shouldDelete && state == completed) {
+                    deleteWithFallback(completed.handle.audioId)
+                    state = CaptureState.Idle
+                }
             }
         }
-        return result
     }
 
     fun discardPending(): CaptureState = synchronized(lock) {
-        val current = state
-        if (current is CaptureState.Completed) {
-            runCatching { store.delete(current.handle.audioId) }
-            state = CaptureState.Idle
+        val current = state as? CaptureState.Completed ?: return state
+        if (consuming) {
+            discardRequestedDuringConsume = true
+            return current
         }
+        deleteWithFallback(current.handle.audioId)
+        state = CaptureState.Idle
         return state
     }
 
@@ -121,7 +150,7 @@ class AudioCaptureController(
         try {
             recorder.stop()
         } catch (t: Throwable) {
-            runCatching { store.delete(current.audioId) }
+            deleteWithFallback(current.audioId)
             activeHandle = null
             val error = if (t is IOException) CaptureError.STORAGE_IO_ERROR else CaptureError.RECORDER_ERROR
             val failed = CaptureState.Failed(error)
@@ -129,7 +158,7 @@ class AudioCaptureController(
             return failed
         }
         if (durationMs < policy.minDurationMs) {
-            runCatching { store.delete(current.audioId) }
+            deleteWithFallback(current.audioId)
             activeHandle = null
             val discarded = CaptureState.Discarded(DiscardReason.TOO_SHORT)
             state = discarded
@@ -140,5 +169,12 @@ class AudioCaptureController(
         val completed = CaptureState.Completed(handle, durationMs, reason)
         state = completed
         return completed
+    }
+
+    private fun deleteWithFallback(audioId: String) {
+        val deleted = runCatching { store.delete(audioId) }.getOrDefault(false)
+        if (!deleted) {
+            runCatching { store.purgeOrphans() }
+        }
     }
 }

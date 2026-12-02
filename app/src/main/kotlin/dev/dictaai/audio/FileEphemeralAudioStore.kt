@@ -17,7 +17,7 @@ class FileEphemeralAudioStore(private val cacheDir: File) : EphemeralAudioStore 
         }
         val audioId = UUID.randomUUID().toString()
         val target = safeFileFor(audioId)
-        if (!target.createNewFile() && !target.isFile) {
+        if (!target.createNewFile()) {
             throw IOException("No se pudo crear el archivo efímero $audioId")
         }
         return EphemeralAudioHandle(

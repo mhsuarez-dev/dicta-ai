@@ -34,6 +34,7 @@ import dev.dictaai.audio.FileEphemeralAudioStore
 import dev.dictaai.core.audio.AudioCaptureController
 import dev.dictaai.core.audio.CaptureStartResult
 import dev.dictaai.core.audio.CaptureState
+import dev.dictaai.core.audio.StopReason
 import dev.dictaai.core.repository.DictationHistoryRepository
 import dev.dictaai.core.repository.InMemoryDictationHistoryRepository
 import dev.dictaai.ui.theme.DictaTheme
@@ -50,11 +51,20 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         audioStore = FileEphemeralAudioStore(cacheDir)
         audioStore.purgeOrphans()
-        val recorder = AndroidAudioRecorder(applicationContext) {
-            runOnUiThread {
-                captureState = captureController.onAudioFocusLost()
-            }
-        }
+        val recorder = AndroidAudioRecorder(
+            context = applicationContext,
+            onAudioFocusLost = {
+                runOnUiThread {
+                    captureState = captureController.onAudioFocusLost()
+                }
+            },
+            onError = { err ->
+                runOnUiThread {
+                    captureState = captureController.onRecorderError(err)
+                    statusNote = "Error de captura: ${err.message ?: "fallo de micrófono"}"
+                }
+            },
+        )
         captureController = AudioCaptureController(audioStore, recorder)
         captureState = captureController.state
 
@@ -87,20 +97,32 @@ class MainActivity : ComponentActivity() {
                         updated
                     },
                     onSimulateTranscribe = {
-                        val message = captureController.consumeAndDelete { handle ->
-                            "Transcripción simulada (${handle.audioId})"
-                        }
-                        captureState = captureController.state
-                        statusNote = "$message — audio borrado"
-                    },
-                    onSimulateSttFailure = {
-                        runCatching {
-                            captureController.consumeAndDelete<Unit> {
-                                error("Fallo simulado de STT")
+                        if (captureController.state is CaptureState.Completed) {
+                            val result = runCatching {
+                                captureController.consumeAndDelete { handle ->
+                                    "Transcripción simulada (${handle.audioId})"
+                                }
+                            }
+                            captureState = captureController.state
+                            result.onSuccess { message ->
+                                statusNote = "$message — audio borrado"
                             }
                         }
-                        captureState = captureController.state
-                        statusNote = "Fallo STT simulado: audio conservado para reintentar"
+                    },
+                    onSimulateSttFailure = {
+                        if (captureController.state is CaptureState.Completed) {
+                            var simulatedFailure = false
+                            runCatching {
+                                captureController.consumeAndDelete<Unit> {
+                                    simulatedFailure = true
+                                    error("Fallo simulado de STT")
+                                }
+                            }
+                            captureState = captureController.state
+                            if (simulatedFailure) {
+                                statusNote = "Fallo STT simulado: audio conservado para reintentar"
+                            }
+                        }
                     },
                     onDiscardPending = {
                         captureState = captureController.discardPending()
@@ -113,9 +135,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        captureController.cancel()
-        captureController.discardPending()
+        when (val current = captureController.state) {
+            is CaptureState.Recording -> {
+                captureController.cancel()
+                statusNote = null
+            }
+            is CaptureState.Completed -> {
+                if (current.stopReason != StopReason.AUDIO_FOCUS_LOST || isFinishing) {
+                    captureController.discardPending()
+                    statusNote = null
+                }
+            }
+            else -> Unit
+        }
         captureState = captureController.state
+    }
+
+    override fun onDestroy() {
+        if (isFinishing && ::captureController.isInitialized) {
+            captureController.cancel()
+            captureController.discardPending()
+        }
+        super.onDestroy()
     }
 }
 
@@ -180,7 +221,7 @@ fun DictaHomeScreen(
                     else -> 0L
                 }
                 Text(
-                    text = "Captura efímera: ${formatDuration(elapsedMs)} · $captureState",
+                    text = "Captura efímera: ${formatDuration(elapsedMs)} · ${formatCaptureState(captureState)}",
                     style = MaterialTheme.typography.bodyMedium,
                 )
 
@@ -246,4 +287,12 @@ private fun formatDuration(durationMs: Long): String {
     val minutes = totalSeconds / 60L
     val seconds = totalSeconds % 60L
     return "%02d:%02d".format(minutes, seconds)
+}
+
+private fun formatCaptureState(state: CaptureState): String = when (state) {
+    CaptureState.Idle -> "En reposo"
+    is CaptureState.Recording -> "Grabando"
+    is CaptureState.Completed -> "Audio listo (${state.stopReason})"
+    is CaptureState.Discarded -> "Descartado (${state.reason})"
+    is CaptureState.Failed -> "Error (${state.error})"
 }

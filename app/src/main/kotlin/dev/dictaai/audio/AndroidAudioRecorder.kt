@@ -13,19 +13,47 @@ import androidx.core.content.ContextCompat
 import dev.dictaai.core.audio.AudioRecorderPort
 import dev.dictaai.core.audio.EphemeralAudioHandle
 import java.io.FileOutputStream
-import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 class AndroidAudioRecorder(
     private val context: Context,
     private val onAudioFocusLost: () -> Unit,
+    private val onError: (Throwable) -> Unit = {},
 ) : AudioRecorderPort {
+
+    private class RecordingSession(
+        val record: AudioRecord,
+    ) {
+        val lock = Any()
+        var thread: Thread? = null
+        var stopRequested = false
+        var readerFinished = false
+        var released = false
+
+        fun tryRelease(fromReaderFinally: Boolean) {
+            val shouldRelease = synchronized(lock) {
+                if (fromReaderFinally) {
+                    readerFinished = true
+                } else {
+                    stopRequested = true
+                }
+                if (!released && stopRequested && (readerFinished || thread?.isAlive != true)) {
+                    released = true
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldRelease) {
+                runCatching { record.release() }
+            }
+        }
+    }
 
     private val recording = AtomicBoolean(false)
     private val writeError = AtomicReference<Throwable?>(null)
-    private var audioRecord: AudioRecord? = null
-    private var readerThread: Thread? = null
+    private var activeSession: RecordingSession? = null
     private var focusRequest: AudioFocusRequest? = null
     private val audioManager = context.getSystemService(AudioManager::class.java)
 
@@ -67,7 +95,12 @@ class AndroidAudioRecorder(
             throw IllegalStateException("No se pudo inicializar AudioRecord")
         }
 
-        requestFocus()
+        try {
+            requestFocus()
+        } catch (t: Throwable) {
+            record.release()
+            throw t
+        }
         writeError.set(null)
         recording.set(true)
 
@@ -80,9 +113,11 @@ class AndroidAudioRecorder(
             throw t
         }
 
-        audioRecord = record
-        readerThread = Thread({
+        val session = RecordingSession(record)
+        activeSession = session
+        val thread = Thread({
             val buffer = ByteArray(bufferSize)
+            var pendingError: Throwable? = null
             try {
                 FileOutputStream(handle.absolutePath).use { output ->
                     while (recording.get()) {
@@ -90,30 +125,45 @@ class AndroidAudioRecorder(
                         if (read > 0) {
                             output.write(buffer, 0, read)
                         } else if (read < 0 && recording.get()) {
-                            writeError.compareAndSet(null, IllegalStateException("Error AudioRecord.read: $read"))
-                            break
+                            throw IllegalStateException("Error AudioRecord.read: $read")
                         }
                     }
                     output.flush()
                 }
-            } catch (e: IOException) {
-                writeError.compareAndSet(null, e)
+            } catch (t: Throwable) {
+                if (recording.compareAndSet(true, false)) {
+                    writeError.compareAndSet(null, t)
+                    runCatching { record.stop() }
+                    pendingError = t
+                }
+            } finally {
+                session.tryRelease(fromReaderFinally = true)
             }
-        }, "dicta-audio-reader").apply { start() }
+            pendingError?.let { err ->
+                runCatching { onError(err) }
+            }
+        }, "dicta-audio-reader")
+        session.thread = thread
+        thread.start()
     }
 
     override fun stop() {
         recording.set(false)
-        val record = audioRecord
-        audioRecord = null
-        val thread = readerThread
-        readerThread = null
+        val session = activeSession
+        activeSession = null
 
         try {
-            if (record != null) {
-                runCatching { record.stop() }
-                thread?.join(1_000L)
-                record.release()
+            if (session != null) {
+                runCatching { session.record.stop() }
+                val thread = session.thread
+                if (thread != null && thread !== Thread.currentThread()) {
+                    thread.join(2_000L)
+                    if (thread.isAlive) {
+                        thread.interrupt()
+                        thread.join(500L)
+                    }
+                }
+                session.tryRelease(fromReaderFinally = false)
             }
         } finally {
             abandonFocus()
@@ -133,8 +183,11 @@ class AndroidAudioRecorder(
             )
             .setOnAudioFocusChangeListener(focusListener)
             .build()
+        val result = manager.requestAudioFocus(request)
+        if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            throw IllegalStateException("AudioFocus denegado: $result")
+        }
         focusRequest = request
-        manager.requestAudioFocus(request)
     }
 
     private fun abandonFocus() {
