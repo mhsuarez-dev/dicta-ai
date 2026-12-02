@@ -35,17 +35,17 @@
 
 | Criterio | Test y método aprobado (en llano) | Estado |
 | :--- | :--- | :--- |
-| `C1` (`T1`) | `[ADV]` Aviso transparente, permisos y `MainActivity.onStop` con sesión flotante (Unitario + estado de sesión) | `VERDE` |
-| `C2` (`T2`) | `[ADV]` Bloqueo de contraseñas/PIN/OTP y foco ausente (Matriz parametrizada de nodos) | `VERDE` |
-| `C2` (`T3`) | `[ADV]` Inserción en cursor, `isShowingHintText` y rangos negativos/invertidos (Matriz + propiedades Unicode/rangos) | `VERDE` |
-| `C2` (`T4`) | `[ADV]` Límites `499 ms`, `5:00` simultáneo y texto vacío/espacios (Fakes deterministas con reloj virtual) | `VERDE` |
-| `C2`/`C3` (`T5`) | `[ADV]` Cambio de campo/app (incl. sin `viewId`) o revocación de Accesibilidad (Integración con fakes + sin `viewId`) | `VERDE` |
-| `C2`/`C3` (`T6`) | `[ADV]` Cancelación rápida y toque en `Error/Aviso` sin grabación/inyección fantasma (Tabla `Estado × Evento` + STT tardío) | `VERDE` |
-| `C3`/`C1` (`T7`) | `[ADV]` Fallback portapapeles `15 s` + `EXTRA_IS_SENSITIVE` + XML/Gboard/`allowBackup="false"` (Portapapeles `15 s` + chequeo XML/Gboard) | `VERDE` |
+| `C1` | `T1 [ADV]` Aviso transparente, permisos y `MainActivity.onStop` con sesión flotante (Unitario + estado de sesión) | `VERDE` |
+| `C2` | `T2 [ADV]` Bloqueo de contraseñas/PIN/OTP y foco ausente (Matriz parametrizada de nodos) | `VERDE` |
+| `C2` | `T3 [ADV]` Inserción en cursor, `isShowingHintText` y rangos negativos/invertidos (Matriz + propiedades Unicode/rangos) | `VERDE` |
+| `C2` | `T4 [ADV]` Límites `499 ms`, `5:00` simultáneo y texto vacío/espacios (Fakes deterministas con reloj virtual) | `VERDE` |
+| `C2` | `T5 [ADV]` Cambio de campo/app (incl. sin `viewId`) o revocación de Accesibilidad (Integración con fakes + sin `viewId`) | `VERDE` |
+| `C2` | `T6 [ADV]` Cancelación rápida y toque en `Error/Aviso` sin grabación/inyección fantasma (Tabla `Estado × Evento` + STT tardío) | `VERDE` |
+| `C3` | `T7 [ADV]` Fallback portapapeles `15 s` + `EXTRA_IS_SENSITIVE` + XML/Gboard/`allowBackup="false"` (Portapapeles `15 s` + chequeo XML/Gboard) | `VERDE` |
 
 - **ROJO post-ancla**: `ee2e6b7` (ancla inicial) / `3cff636` (ajuste `CaptureState.Discarded`) — `./gradlew :core:test :app:testDebugUnitTest` falló antes de implementar `:core` y `:app`.
 - **VERDE + Regresión área**: `./gradlew :core:test :app:testDebugUnitTest --rerun-tasks` (`BUILD SUCCESSFUL`, 58 `:core` + 45 `:app` en verde) + `:app:lintDebug` (0 errores) + `:app:assembleDebug` OK. · **UI / Manual**: `Pendiente de prueba física en dispositivo Android (Spike 2 Gboard)`
-- **`verificar-cierre.mjs` (`G1–G4`)**: `en verificación`
+- **`verificar-cierre.mjs` (`G1–G4`)**: `PASA — ancla 3cff636, 0 tests alterados, autoría OK`
 
 ## Revisión (`/revisar`) y Notas
 - **Veredicto**: `pendiente`
