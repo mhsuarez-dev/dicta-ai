@@ -1,6 +1,6 @@
 # Feature: Bloque 2C — Motor `sherpa-onnx` + Transcripción Offline + Historial Local
 
-- **Estado**: `reabierta`
+- **Estado**: `cerrada y revisada`
 - **Riesgo**: `Alto` — *Motivo*: subido en `/revisar` (manejo de audio/historial sensible + binario JNI `sherpa-onnx-2.0.3.aar` de 132 MB).
 - **Ruta y Estrategia**: `Con flujo` · `Tests formales` (`:core:test`, `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`)
 
@@ -54,5 +54,5 @@
 
 ## 4. Revisión (`/revisar`) y Notas
 
-- **Veredicto**: `APROBADO CON OBSERVACIONES` (`2026-12-02`, riesgo subido a `Alto`: `0 🔴`, `5 🟡`, `4 🟢`) → correcciones aplicadas en `face874` / `be69763` (verificación de correcciones en curso).
-- **Observaciones / diferidas**: `ninguna` (las 5 `🟡` y 4 `🟢` fueron corregidas en `be69763`)
+- **Veredicto**: `APROBADO` (`2026-12-02`, Riesgo `Alto` — `0 🔴`, `0 🟡`, `0 🟢`; inicial `APROBADO CON OBSERVACIONES` corregido en `face874`..`011a1c3` y confirmado por `revisor` `pro`).
+- **Observaciones / diferidas**: `ninguna`
