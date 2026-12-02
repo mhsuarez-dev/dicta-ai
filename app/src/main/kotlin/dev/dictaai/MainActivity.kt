@@ -1,7 +1,9 @@
 package dev.dictaai
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
@@ -14,14 +16,21 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -37,8 +46,159 @@ import dev.dictaai.core.audio.CaptureState
 import dev.dictaai.core.audio.StopReason
 import dev.dictaai.core.repository.DictationHistoryRepository
 import dev.dictaai.core.repository.InMemoryDictationHistoryRepository
+import dev.dictaai.core.stt.DeleteModelResult
+import dev.dictaai.core.stt.DownloadStartResult
+import dev.dictaai.core.stt.ModelInstallStatus
+import dev.dictaai.core.stt.SelectModelResult
+import dev.dictaai.core.stt.SttCatalogController
+import dev.dictaai.core.stt.SttCatalogSnapshot
+import dev.dictaai.core.stt.SttErrorMessages
+import dev.dictaai.core.stt.SttModelCatalogItem
+import dev.dictaai.stt.FileSttModelStorage
+import dev.dictaai.stt.HttpsSttDownloader
+import dev.dictaai.stt.SafeTarBz2Extractor
 import dev.dictaai.ui.theme.DictaTheme
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.Executors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+private data class SttCatalogUiState(
+    val snapshot: SttCatalogSnapshot = SttCatalogSnapshot(emptyList(), null),
+    val catalogMessage: String? = null,
+    val pendingMeteredModelId: String? = null,
+)
+
+private object SttCatalogHolder {
+    private val initLock = Any()
+    private val executor = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    private var controller: SttCatalogController? = null
+
+    private val _uiState = MutableStateFlow(SttCatalogUiState())
+    val uiState: StateFlow<SttCatalogUiState> = _uiState.asStateFlow()
+
+    fun ensureInitialized(filesDir: File) {
+        if (controller != null) return
+        synchronized(initLock) {
+            if (controller != null) return
+            val created = SttCatalogController(
+                storage = FileSttModelStorage(filesDir),
+                downloader = HttpsSttDownloader(),
+                extractor = SafeTarBz2Extractor(),
+            )
+            controller = created
+            val initialSnapshot = created.refreshIntegrity()
+            _uiState.value = SttCatalogUiState(snapshot = initialSnapshot)
+        }
+    }
+
+    fun refreshSnapshot() {
+        val current = controller ?: return
+        _uiState.value = _uiState.value.copy(snapshot = current.snapshot())
+    }
+
+    fun requestDownload(modelId: String, onMeteredNetwork: Boolean, meteredConfirmed: Boolean) {
+        val current = controller ?: return
+        _uiState.value = _uiState.value.copy(
+            pendingMeteredModelId = null,
+            catalogMessage = null,
+        )
+        executor.execute {
+            val result = current.startDownload(
+                modelId = modelId,
+                onMeteredNetwork = onMeteredNetwork,
+                meteredConfirmed = meteredConfirmed,
+                onProgress = { _, _ ->
+                    _uiState.value = _uiState.value.copy(snapshot = current.snapshot())
+                },
+            )
+            val updatedSnapshot = current.snapshot()
+            _uiState.value = when (result) {
+                is DownloadStartResult.Completed -> _uiState.value.copy(
+                    snapshot = updatedSnapshot,
+                    catalogMessage = "Modelo ${result.modelId} instalado y verificado.",
+                )
+                DownloadStartResult.AlreadyInstalled -> _uiState.value.copy(
+                    snapshot = updatedSnapshot,
+                    catalogMessage = "El modelo ya está instalado.",
+                )
+                is DownloadStartResult.AlreadyDownloading -> _uiState.value.copy(
+                    snapshot = updatedSnapshot,
+                    catalogMessage = "Ya hay una descarga en curso (${result.modelId}).",
+                )
+                DownloadStartResult.MeteredConfirmationRequired -> _uiState.value.copy(
+                    snapshot = updatedSnapshot,
+                    pendingMeteredModelId = modelId,
+                )
+                DownloadStartResult.ModelNotFound -> _uiState.value.copy(
+                    snapshot = updatedSnapshot,
+                    catalogMessage = "El modelo solicitado no existe en el catálogo.",
+                )
+                DownloadStartResult.Cancelled -> _uiState.value.copy(
+                    snapshot = updatedSnapshot,
+                    catalogMessage = "Descarga cancelada.",
+                )
+                is DownloadStartResult.Failed -> _uiState.value.copy(
+                    snapshot = updatedSnapshot,
+                    catalogMessage = SttErrorMessages.formatCatalogError(result.error),
+                )
+            }
+        }
+    }
+
+    fun dismissMeteredDialog() {
+        _uiState.value = _uiState.value.copy(pendingMeteredModelId = null)
+    }
+
+    fun cancelDownload() {
+        val current = controller ?: return
+        current.cancelDownload()
+        _uiState.value = _uiState.value.copy(snapshot = current.snapshot())
+    }
+
+    fun selectActiveModel(modelId: String) {
+        val current = controller ?: return
+        executor.execute {
+            val result = current.selectActiveModel(modelId)
+            val updatedSnapshot = current.snapshot()
+            val message = when (result) {
+                is SelectModelResult.Selected -> "Modelo activo: ${result.modelId}"
+                SelectModelResult.ModelNotFound -> "El modelo no existe en el catálogo."
+                SelectModelResult.NotInstalled -> "Descarga el modelo antes de activarlo."
+                SelectModelResult.BusyDownloading -> "Espera a que termine la descarga actual."
+                SelectModelResult.ModelCorrupted -> "El modelo está dañado; vuelve a descargarlo."
+            }
+            _uiState.value = _uiState.value.copy(
+                snapshot = updatedSnapshot,
+                catalogMessage = message,
+            )
+        }
+    }
+
+    fun deleteModel(modelId: String) {
+        val current = controller ?: return
+        executor.execute {
+            val result = current.deleteModel(modelId)
+            val updatedSnapshot = current.snapshot()
+            val message = when (result) {
+                is DeleteModelResult.Deleted -> "Modelo ${result.modelId} eliminado."
+                DeleteModelResult.ModelNotFound -> "El modelo no existe en el catálogo."
+                DeleteModelResult.NotInstalled -> "El modelo no estaba instalado."
+                DeleteModelResult.BlockedWhileDownloading -> "Cancela la descarga en curso antes de borrar."
+                DeleteModelResult.StorageError -> "No se pudo eliminar el modelo del almacenamiento."
+            }
+            _uiState.value = _uiState.value.copy(
+                snapshot = updatedSnapshot,
+                catalogMessage = message,
+            )
+        }
+    }
+}
 
 class MainActivity : ComponentActivity() {
     private val historyRepository: DictationHistoryRepository = InMemoryDictationHistoryRepository()
@@ -49,6 +209,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SttCatalogHolder.ensureInitialized(applicationContext.filesDir)
+
         audioStore = FileEphemeralAudioStore(cacheDir)
         audioStore.purgeOrphans()
         val recorder = AndroidAudioRecorder(
@@ -74,11 +236,15 @@ class MainActivity : ComponentActivity() {
         captureState = captureController.state
 
         setContent {
+            val catalogUiState by SttCatalogHolder.uiState.collectAsState()
             DictaTheme {
                 DictaHomeScreen(
                     entryCount = historyRepository.listAll().size,
                     captureState = captureState,
                     statusNote = statusNote,
+                    catalogSnapshot = catalogUiState.snapshot,
+                    catalogMessage = catalogUiState.catalogMessage,
+                    pendingMeteredModelId = catalogUiState.pendingMeteredModelId,
                     onStartRequested = { hasPermission ->
                         val result = captureController.start(hasMicPermission = hasPermission)
                         captureState = captureController.state
@@ -136,6 +302,32 @@ class MainActivity : ComponentActivity() {
                         captureState = captureController.discardPending()
                         statusNote = "Audio pendiente descartado"
                     },
+                    onDownloadModel = { modelId ->
+                        SttCatalogHolder.requestDownload(
+                            modelId = modelId,
+                            onMeteredNetwork = isActiveNetworkMetered(applicationContext),
+                            meteredConfirmed = false,
+                        )
+                    },
+                    onConfirmMeteredDownload = { modelId ->
+                        SttCatalogHolder.requestDownload(
+                            modelId = modelId,
+                            onMeteredNetwork = isActiveNetworkMetered(applicationContext),
+                            meteredConfirmed = true,
+                        )
+                    },
+                    onDismissMeteredDialog = {
+                        SttCatalogHolder.dismissMeteredDialog()
+                    },
+                    onCancelModelDownload = {
+                        SttCatalogHolder.cancelDownload()
+                    },
+                    onSelectActiveModel = { modelId ->
+                        SttCatalogHolder.selectActiveModel(modelId)
+                    },
+                    onDeleteModel = { modelId ->
+                        SttCatalogHolder.deleteModel(modelId)
+                    },
                 )
             }
         }
@@ -173,6 +365,9 @@ fun DictaHomeScreen(
     entryCount: Int,
     captureState: CaptureState = CaptureState.Idle,
     statusNote: String? = null,
+    catalogSnapshot: SttCatalogSnapshot = SttCatalogSnapshot(emptyList(), null),
+    catalogMessage: String? = null,
+    pendingMeteredModelId: String? = null,
     onStartRequested: (Boolean) -> Unit = {},
     onStop: () -> Unit = {},
     onCancel: () -> Unit = {},
@@ -180,6 +375,12 @@ fun DictaHomeScreen(
     onSimulateTranscribe: () -> Unit = {},
     onSimulateSttFailure: () -> Unit = {},
     onDiscardPending: () -> Unit = {},
+    onDownloadModel: (String) -> Unit = {},
+    onConfirmMeteredDownload: (String) -> Unit = {},
+    onDismissMeteredDialog: () -> Unit = {},
+    onCancelModelDownload: () -> Unit = {},
+    onSelectActiveModel: (String) -> Unit = {},
+    onDeleteModel: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -199,6 +400,39 @@ fun DictaHomeScreen(
         }
     }
 
+    val hasActiveTransfer = catalogSnapshot.models.any {
+        it.status is ModelInstallStatus.Downloading || it.status is ModelInstallStatus.Verifying
+    }
+    LaunchedEffect(hasActiveTransfer) {
+        while (hasActiveTransfer) {
+            SttCatalogHolder.refreshSnapshot()
+            delay(250L)
+        }
+    }
+
+    if (pendingMeteredModelId != null) {
+        val pendingSpec = catalogSnapshot.models.firstOrNull { it.spec.id == pendingMeteredModelId }?.spec
+        AlertDialog(
+            onDismissRequest = onDismissMeteredDialog,
+            title = { Text("Descarga en red de uso medido") },
+            text = {
+                val sizeLabel = pendingSpec?.let { formatSizeMb(it.downloadBytes) }.orEmpty()
+                val nameLabel = pendingSpec?.displayName ?: pendingMeteredModelId
+                Text("Estás conectado a datos móviles o red medida. ¿Deseas descargar $nameLabel ($sizeLabel) ahora?")
+            },
+            confirmButton = {
+                Button(onClick = { onConfirmMeteredDownload(pendingMeteredModelId) }) {
+                    Text("Descargar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissMeteredDialog) {
+                    Text("Cancelar")
+                }
+            },
+        )
+    }
+
     Scaffold { innerPadding ->
         Surface(
             modifier = Modifier
@@ -207,7 +441,9 @@ fun DictaHomeScreen(
             color = MaterialTheme.colorScheme.background,
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
@@ -285,16 +521,161 @@ fun DictaHomeScreen(
                         }
                     }
                 }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                Text(
+                    text = "Catálogo STT local",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = "Modelo activo: ${catalogSnapshot.activeModelId ?: "Ninguno"}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+
+                catalogMessage?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                for (item in catalogSnapshot.models) {
+                    SttCatalogModelCard(
+                        item = item,
+                        anyDownloadActive = hasActiveTransfer,
+                        onDownload = { onDownloadModel(item.spec.id) },
+                        onCancelDownload = onCancelModelDownload,
+                        onActivate = { onSelectActiveModel(item.spec.id) },
+                        onDelete = { onDeleteModel(item.spec.id) },
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+private fun SttCatalogModelCard(
+    item: SttModelCatalogItem,
+    anyDownloadActive: Boolean,
+    onDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onActivate: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val spec = item.spec
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        tonalElevation = 2.dp,
+        shape = MaterialTheme.shapes.medium,
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = spec.displayName,
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                text = "${formatSizeMb(spec.downloadBytes)} · Idiomas: ${spec.languages.joinToString(", ")} · ${spec.licenseName}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            spec.licenseNotice?.let { notice ->
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = "Estado: ${formatInstallStatus(item.status, item.isActive)}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+
+            when (val status = item.status) {
+                is ModelInstallStatus.Downloading -> {
+                    val progress = if (status.totalBytes > 0L) {
+                        (status.bytesDownloaded.toFloat() / status.totalBytes.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                ModelInstallStatus.Verifying -> {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                else -> Unit
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (item.status) {
+                    ModelInstallStatus.NotInstalled, ModelInstallStatus.Corrupted -> {
+                        Button(
+                            enabled = !anyDownloadActive,
+                            onClick = onDownload,
+                        ) {
+                            Text(if (item.status == ModelInstallStatus.Corrupted) "Reintentar" else "Descargar")
+                        }
+                    }
+                    is ModelInstallStatus.Downloading, ModelInstallStatus.Verifying -> {
+                        OutlinedButton(onClick = onCancelDownload) {
+                            Text("Cancelar")
+                        }
+                    }
+                    ModelInstallStatus.Installed -> {
+                        if (!item.isActive) {
+                            Button(onClick = onActivate) {
+                                Text("Activar")
+                            }
+                        }
+                        OutlinedButton(onClick = onDelete) {
+                            Text("Borrar")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun isActiveNetworkMetered(context: Context): Boolean {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    return cm?.isActiveNetworkMetered == true
+}
+
+private fun formatSizeMb(bytes: Long): String {
+    val mb = bytes / (1024.0 * 1024.0)
+    return String.format(Locale.US, "%.1f MiB", mb)
+}
+
+private fun formatInstallStatus(status: ModelInstallStatus, isActive: Boolean): String = when (status) {
+    ModelInstallStatus.NotInstalled -> "No instalado"
+    is ModelInstallStatus.Downloading -> {
+        val pct = if (status.totalBytes > 0L) {
+            ((status.bytesDownloaded * 100L) / status.totalBytes).coerceIn(0L, 100L)
+        } else {
+            0L
+        }
+        "Descargando ($pct%)"
+    }
+    ModelInstallStatus.Verifying -> "Verificando SHA-256 / extrayendo"
+    ModelInstallStatus.Installed -> if (isActive) "Instalado (Activo)" else "Instalado"
+    ModelInstallStatus.Corrupted -> "Dañado"
 }
 
 private fun formatDuration(durationMs: Long): String {
     val totalSeconds = (durationMs / 1_000L).coerceAtLeast(0L)
     val minutes = totalSeconds / 60L
     val seconds = totalSeconds % 60L
-    return "%02d:%02d".format(minutes, seconds)
+    return String.format(Locale.US, "%02d:%02d", minutes, seconds)
 }
 
 private fun formatCaptureState(state: CaptureState): String = when (state) {
