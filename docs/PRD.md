@@ -86,5 +86,6 @@
 | 2026-12-01 | 0.1.0 | Bloque 2B catálogo STT local con manifiesto embebido SHA-256, descarga HTTPS estricta y extracción `.tar.bz2` segura | `/trabajar` (`tasks/catalogo-stt-local.md`) |
 | 2026-12-02 | 0.2.0 | Cierre Hito `v0.2.0`: Bloque 2C motor `sherpa-onnx-2.0.3.aar` (`arm64-v8a`, SHA-256), transcripción offline en chunks `≤ 30 s` (Whisper + Moonshine v2) e historial JSON atómico (`APROBADO`, `60/60` tests) | `/trabajar` + `/revisar` (`tasks/transcripcion-offline-stt.md`) |
 | 2026-12-02 | 0.2.0 | Bloque 3 implementado: botón flotante FGS `microphone`, `DictaAccessibilityService` (bloqueo contraseñas, inserción en cursor sin `flagRequestFilterKeyEvents`), fallback portapapeles `15 s` y aviso transparente (pendiente `/revisar` y Spike 2 físico) | `/trabajar` (`tasks/bloque-3-dictado-global/`) |
+| 2026-12-03 | 0.2.0 | Bloque 3B: círculo flotante `🎙` con opacidad configurable (`15%–100%`), zona de cierre `✕` al arrastrar y auto-pegado `ACTION_PASTE` en editores web/Keep/Compose (pendiente `/revisar`) | `/trabajar` (`tasks/bloque-3b-ux-flotante-y-paste/`) |
 
 - **Aprendizajes**: *(sin incidencias registradas todavía; ver reglas globales en `~/.ai-dev/APRENDIZAJES.md`).*

@@ -24,18 +24,18 @@
 | :--- | :--- | :--- |
 | Bloque 1 — Esqueleto Android + núcleo `:core` + historial Local-First + arnés | hecho y probado | `:core:test` + `:app:testDebugUnitTest` + `:app:assembleDebug` + `:app:lintDebug` |
 | Bloque 2 — Captura efímera (5 min) + catálogo STT 100% local + transcripción offline | hecho y probado (2A, 2B y 2C cerradas y revisadas — `APROBADO`, `0 🔴`, `0 🟡`, tag `v0.2.0`) | `tasks/captura-efimera.md`, `tasks/catalogo-stt-local.md`, `tasks/transcripcion-offline-stt.md` (`832cd87`..`011a1c3`) |
-| Bloque 3 — Botón flotante + Accesibilidad (cursor, sin contraseñas, Gboard) + historial | hecho y probado (pendiente `/revisar`) | `tasks/bloque-3-dictado-global/` (`3cff636`..`e658533`, `:core:test` + `:app:testDebugUnitTest` + `lintDebug` + `assembleDebug`) |
+| Bloque 3 — Botón flotante + Accesibilidad (cursor, sin contraseñas, Gboard) + historial | hecho y probado (3 + 3B cerrados, pendiente `/revisar`) | `tasks/bloque-3-dictado-global/`, `tasks/bloque-3b-ux-flotante-y-paste/` (`3cff636`..`47dc01f`) |
 | Bloque 4 — Catálogo mini-LLM local (pulido acotado secuencial) | pendiente | `docs/PRD.md` § 5 |
 | Bloque 5 — Conectores BYOK solo pulido LLM (HTTPS estricto + Keystore) | pendiente | `docs/PRD.md` § 5 |
 
 ## Cambios sin Publicar (desde último tag `v0.2.0`)
 
-- `Bloque 3` implementado (`tasks/bloque-3-dictado-global/`): botón flotante (`ForegroundService` `microphone` + `FLAG_NOT_FOCUSABLE`), `DictaAccessibilityService` (bloqueo contraseñas, inserción segura en cursor sin `flagRequestFilterKeyEvents`), fallback portapapeles `15 s` (`EXTRA_IS_SENSITIVE` API 33+), `DictaSessionController` y aviso transparente en `MainActivity`.
+- `Bloque 3 + 3B` implementados (`tasks/bloque-3-dictado-global/`, `tasks/bloque-3b-ux-flotante-y-paste/`): botón flotante circular `🎙` con opacidad configurable (`15%–100%`, defecto `30%`), zona inferior `✕` al arrastrar, `DictaAccessibilityService` con auto-pegado `ACTION_PASTE` en editores modernos/web (Google Keep, Chrome, Compose) + fallback `ACTION_SET_TEXT` + portapapeles `15 s` y aviso transparente en `MainActivity`.
 
 ## Última Sesión y Próximos Pasos
 
-- **Última sesión** (`2026-12-02`): **Bloque 3** implementado y verificado (`3cff636`..`e658533`, `:core:test` + `:app:testDebugUnitTest` + `:app:lintDebug` 0 errores + `:app:assembleDebug` OK).
-- **Siguiente paso**: Ejecutar `/revisar` sobre Bloque 3 (Riesgo `Alto`), probar Spike 2 (Gboard) y benchmark en dispositivo físico Android 4 GB, y luego continuar con **Bloque 4** (mini-LLM local).
+- **Última sesión** (`2026-12-03`): **Bloque 3B** implementado y verificado (`2116126`..`47dc01f`): círculo `🎙` con opacidad configurable (`15%–100%`), zona `✕` inferior al arrastrar y priorización de `ACTION_PASTE` para Google Keep/Chrome/Compose.
+- **Siguiente paso**: Validar APK en dispositivo físico (Google Keep, Chrome chat y gesto `✕`), ejecutar `/revisar` sobre Bloque 3 + 3B (Riesgo `Alto`), y luego continuar con **Bloque 4** (mini-LLM local).
 
 ## Pendientes de Control
 
