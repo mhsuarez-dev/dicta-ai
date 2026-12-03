@@ -60,6 +60,55 @@ object AccessibilityStatusResolver {
         status == AccessibilityConnectionStatus.CONNECTED
 }
 
+internal interface FocusedNodeAdapter {
+    fun refresh(): Boolean
+    fun extractRawInfo(): RawNodeInfo
+    fun performPaste(): Boolean
+    fun performSetText(newText: String, cursorEnd: Int): Boolean
+}
+
+internal object AccessibilityNodeActionPolicy {
+    fun pasteAtCursorWithRefresh(
+        node: FocusedNodeAdapter,
+        expected: TargetFieldFingerprint,
+    ): Boolean {
+        val refreshed = runCatching { node.refresh() }.getOrDefault(false)
+        if (!refreshed) {
+            return false
+        }
+        val snapshot = NodeFieldInspector.inspect(node.extractRawInfo()) ?: return false
+        if (!snapshot.isEditable ||
+            snapshot.isSensitive ||
+            snapshot.fingerprint == null ||
+            snapshot.fingerprint != expected
+        ) {
+            return false
+        }
+        return runCatching { node.performPaste() }.getOrDefault(false)
+    }
+
+    fun insertTextWithRefresh(
+        node: FocusedNodeAdapter,
+        expected: TargetFieldFingerprint,
+        newText: String,
+        cursorEnd: Int,
+    ): Boolean {
+        val refreshed = runCatching { node.refresh() }.getOrDefault(false)
+        if (!refreshed) {
+            return false
+        }
+        val snapshot = NodeFieldInspector.inspect(node.extractRawInfo()) ?: return false
+        if (!snapshot.isEditable ||
+            snapshot.isSensitive ||
+            snapshot.fingerprint == null ||
+            snapshot.fingerprint != expected
+        ) {
+            return false
+        }
+        return runCatching { node.performSetText(newText, cursorEnd) }.getOrDefault(false)
+    }
+}
+
 class DictaAccessibilityService : AccessibilityService() {
 
     override fun onCreate() {
@@ -178,44 +227,56 @@ class DictaAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun createNodeAdapter(focused: AccessibilityNodeInfo): FocusedNodeAdapter =
+        object : FocusedNodeAdapter {
+            override fun refresh(): Boolean =
+                runCatching { focused.refresh() }.getOrDefault(false)
+
+            override fun extractRawInfo(): RawNodeInfo =
+                extractRawNodeInfo(focused)
+
+            override fun performPaste(): Boolean =
+                runCatching {
+                    focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                }.getOrDefault(false)
+
+            override fun performSetText(newText: String, cursorEnd: Int): Boolean {
+                val setTextArgs = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
+                }
+                val textSet = runCatching {
+                    focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setTextArgs)
+                }.getOrDefault(false)
+
+                if (!textSet) {
+                    return false
+                }
+
+                val clampedCursor = cursorEnd.coerceIn(0, newText.length)
+                val selectionArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, clampedCursor)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, clampedCursor)
+                }
+                runCatching {
+                    focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectionArgs)
+                }
+                return true
+            }
+        }
+
     internal fun performInsertText(
         expected: TargetFieldFingerprint,
         newText: String,
         cursorEnd: Int,
     ): Boolean {
         val focused = findFocusedInputNode() ?: return false
-        try {
-            val snapshot = NodeFieldInspector.inspect(extractRawNodeInfo(focused))
-                ?: return false
-
-            if (!snapshot.isEditable ||
-                snapshot.isSensitive ||
-                snapshot.fingerprint == null ||
-                snapshot.fingerprint != expected
-            ) {
-                return false
-            }
-
-            val setTextArgs = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
-            }
-            val textSet = runCatching {
-                focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setTextArgs)
-            }.getOrDefault(false)
-
-            if (!textSet) {
-                return false
-            }
-
-            val clampedCursor = cursorEnd.coerceIn(0, newText.length)
-            val selectionArgs = Bundle().apply {
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, clampedCursor)
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, clampedCursor)
-            }
-            runCatching {
-                focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectionArgs)
-            }
-            return true
+        return try {
+            AccessibilityNodeActionPolicy.insertTextWithRefresh(
+                node = createNodeAdapter(focused),
+                expected = expected,
+                newText = newText,
+                cursorEnd = cursorEnd,
+            )
         } finally {
             recycleCompat(focused)
         }
@@ -223,22 +284,11 @@ class DictaAccessibilityService : AccessibilityService() {
 
     internal fun performPasteAtCursor(expected: TargetFieldFingerprint): Boolean {
         val focused = findFocusedInputNode() ?: return false
-        try {
-            val snapshot = NodeFieldInspector.inspect(extractRawNodeInfo(focused))
-                ?: return false
-
-            if (!snapshot.isEditable ||
-                snapshot.isSensitive ||
-                snapshot.fingerprint == null ||
-                snapshot.fingerprint != expected
-            ) {
-                return false
-            }
-
-            runCatching { focused.refresh() }
-            return runCatching {
-                focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-            }.getOrDefault(false)
+        return try {
+            AccessibilityNodeActionPolicy.pasteAtCursorWithRefresh(
+                node = createNodeAdapter(focused),
+                expected = expected,
+            )
         } finally {
             recycleCompat(focused)
         }

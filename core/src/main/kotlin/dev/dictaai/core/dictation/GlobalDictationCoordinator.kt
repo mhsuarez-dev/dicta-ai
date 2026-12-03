@@ -383,146 +383,265 @@ class GlobalDictationCoordinator(
             },
         )
 
-        synchronized(stateLock) {
-            if (token != sessionGeneration) {
+        if (outcome !is TranscriptionOutcome.Completed || outcome.text.isBlank()) {
+            synchronized(stateLock) {
+                if (token != sessionGeneration) {
+                    return
+                }
+                when (outcome) {
+                    is TranscriptionOutcome.Completed -> {
+                        showNoticeLocked("No se detectó habla.", isError = true)
+                    }
+
+                    is TranscriptionOutcome.NoSpeechDetected -> {
+                        showNoticeLocked("No se detectó habla.", isError = true)
+                    }
+
+                    TranscriptionOutcome.Cancelled,
+                    TranscriptionOutcome.NoAudioPending,
+                    TranscriptionOutcome.AlreadyTranscribing -> {
+                        updateStateLocked(FloatingDictationState.Idle)
+                    }
+
+                    is TranscriptionOutcome.Failed -> {
+                        showNoticeLocked(
+                            message = "Error al transcribir (${outcome.error}).",
+                            isError = true,
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        val dictatedText = outcome.text
+        if (synchronized(stateLock) { token != sessionGeneration }) {
+            return
+        }
+
+        if (!focusPort.isAccessibilityActive()) {
+            synchronized(stateLock) {
+                if (token == sessionGeneration) {
+                    showNoticeLocked(
+                        message = "Accesibilidad desactivada; guardado en historial.",
+                        isError = false,
+                    )
+                }
+            }
+            return
+        }
+
+        val currentSnapshot = focusPort.currentFocusedField()
+        if (currentSnapshot != null && currentSnapshot.isSensitive) {
+            synchronized(stateLock) {
+                if (token == sessionGeneration) {
+                    showNoticeLocked(
+                        message = "Cambio de pantalla; guardado en historial.",
+                        isError = false,
+                    )
+                }
+            }
+            return
+        }
+
+        if (currentSnapshot == null || !currentSnapshot.isEditable) {
+            if (synchronized(stateLock) { token != sessionGeneration }) {
+                return
+            }
+            clipboardPort.copySensitive(dictatedText)
+            if (synchronized(stateLock) { token != sessionGeneration }) {
+                clipboardPort.scheduleClearAfter(0L, dictatedText)
+                return
+            }
+            clipboardPort.scheduleClearAfter(CLIPBOARD_CLEAR_DELAY_MS, dictatedText)
+            val published = synchronized(stateLock) {
+                if (token == sessionGeneration) {
+                    showNoticeLocked(
+                        message = "Foco perdido; copiado 60 s y guardado en historial.",
+                        isError = false,
+                    )
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!published) {
+                clipboardPort.scheduleClearAfter(0L, dictatedText)
+            }
+            return
+        }
+
+        if (currentSnapshot.fingerprint == null ||
+            currentSnapshot.fingerprint != expectedFingerprint
+        ) {
+            synchronized(stateLock) {
+                if (token == sessionGeneration) {
+                    showNoticeLocked(
+                        message = "Cambio de pantalla; guardado en historial.",
+                        isError = false,
+                    )
+                }
+            }
+            return
+        }
+
+        if (synchronized(stateLock) { token != sessionGeneration }) {
+            return
+        }
+
+        if (currentSnapshot.preferPasteInsertion) {
+            clipboardPort.copySensitive(dictatedText)
+            if (synchronized(stateLock) { token != sessionGeneration }) {
+                clipboardPort.scheduleClearAfter(0L, dictatedText)
+                return
+            }
+            val pasted = focusPort.pasteAtCursor(expectedFingerprint)
+            if (synchronized(stateLock) { token != sessionGeneration }) {
+                clipboardPort.scheduleClearAfter(0L, dictatedText)
+                return
+            }
+            if (pasted) {
+                clipboardPort.scheduleClearAfter(PASTE_CLIPBOARD_CLEAR_DELAY_MS, dictatedText)
+                val published = synchronized(stateLock) {
+                    if (token == sessionGeneration) {
+                        updateStateLocked(FloatingDictationState.Idle)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!published) {
+                    clipboardPort.scheduleClearAfter(0L, dictatedText)
+                }
                 return
             }
 
-            when (outcome) {
-                is TranscriptionOutcome.Completed -> {
-                    val dictatedText = outcome.text
-                    if (dictatedText.isBlank()) {
-                        showNoticeLocked("No se detectó habla.", isError = true)
-                        return
-                    }
-
-                    if (!focusPort.isAccessibilityActive()) {
-                        showNoticeLocked(
-                            message = "Accesibilidad desactivada; guardado en historial.",
-                            isError = false,
-                        )
-                        return
-                    }
-
-                    val currentSnapshot = focusPort.currentFocusedField()
-                    if (currentSnapshot != null && currentSnapshot.isSensitive) {
-                        showNoticeLocked(
-                            message = "Cambio de pantalla; guardado en historial.",
-                            isError = false,
-                        )
-                        return
-                    }
-                    if (currentSnapshot == null || !currentSnapshot.isEditable) {
-                        clipboardPort.copySensitive(dictatedText)
-                        clipboardPort.scheduleClearAfter(CLIPBOARD_CLEAR_DELAY_MS, dictatedText)
-                        showNoticeLocked(
-                            message = "Foco perdido; copiado 60 s y guardado en historial.",
-                            isError = false,
-                        )
-                        return
-                    }
-                    if (currentSnapshot.fingerprint == null ||
-                        currentSnapshot.fingerprint != expectedFingerprint
-                    ) {
-                        showNoticeLocked(
-                            message = "Cambio de pantalla; guardado en historial.",
-                            isError = false,
-                        )
-                        return
-                    }
-
-                    if (currentSnapshot.preferPasteInsertion) {
-                        clipboardPort.copySensitive(dictatedText)
-                        if (focusPort.pasteAtCursor(expectedFingerprint)) {
-                            clipboardPort.scheduleClearAfter(PASTE_CLIPBOARD_CLEAR_DELAY_MS, dictatedText)
-                            updateStateLocked(FloatingDictationState.Idle)
-                        } else {
-                            val plan = TextInsertionCalculator.calculate(currentSnapshot, dictatedText)
-                            val inserted = if (plan is TextInsertionPlan.DirectInsert) {
-                                focusPort.insertText(
-                                    expected = expectedFingerprint,
-                                    newText = plan.fullText,
-                                    cursorEnd = plan.cursorPosition,
-                                )
-                            } else {
-                                false
-                            }
-                            if (inserted) {
-                                clipboardPort.scheduleClearAfter(PASTE_CLIPBOARD_CLEAR_DELAY_MS, dictatedText)
-                                updateStateLocked(FloatingDictationState.Idle)
-                            } else {
-                                clipboardPort.scheduleClearAfter(CLIPBOARD_CLEAR_DELAY_MS, dictatedText)
-                                showNoticeLocked(
-                                    message = "Copiado (60 s); toca Pegar en Gboard.",
-                                    isError = false,
-                                )
-                            }
-                        }
+            val plan = TextInsertionCalculator.calculate(currentSnapshot, dictatedText)
+            val inserted = if (plan is TextInsertionPlan.DirectInsert) {
+                focusPort.insertText(
+                    expected = expectedFingerprint,
+                    newText = plan.fullText,
+                    cursorEnd = plan.cursorPosition,
+                )
+            } else {
+                false
+            }
+            if (synchronized(stateLock) { token != sessionGeneration }) {
+                clipboardPort.scheduleClearAfter(0L, dictatedText)
+                return
+            }
+            if (inserted) {
+                clipboardPort.scheduleClearAfter(PASTE_CLIPBOARD_CLEAR_DELAY_MS, dictatedText)
+                val published = synchronized(stateLock) {
+                    if (token == sessionGeneration) {
+                        updateStateLocked(FloatingDictationState.Idle)
+                        true
                     } else {
-                        when (val plan = TextInsertionCalculator.calculate(currentSnapshot, dictatedText)) {
-                            is TextInsertionPlan.DirectInsert -> {
-                                val inserted = focusPort.insertText(
-                                    expected = expectedFingerprint,
-                                    newText = plan.fullText,
-                                    cursorEnd = plan.cursorPosition,
-                                )
-                                if (inserted) {
-                                    updateStateLocked(FloatingDictationState.Idle)
-                                } else {
-                                    pasteOrFallbackLocked(
-                                        expectedFingerprint = expectedFingerprint,
-                                        text = dictatedText,
-                                        fallbackNotice = "No se pudo insertar; copiado 60 s y guardado en historial.",
-                                    )
-                                }
-                            }
-
-                            is TextInsertionPlan.FallbackRequired -> {
-                                pasteOrFallbackLocked(
-                                    expectedFingerprint = expectedFingerprint,
-                                    text = dictatedText,
-                                    fallbackNotice = "Sin cursor seguro; copiado 60 s y guardado en historial.",
-                                )
-                            }
-                        }
+                        false
                     }
                 }
-
-                is TranscriptionOutcome.NoSpeechDetected -> {
-                    showNoticeLocked("No se detectó habla.", isError = true)
+                if (!published) {
+                    clipboardPort.scheduleClearAfter(0L, dictatedText)
                 }
-
-                TranscriptionOutcome.Cancelled -> {
-                    updateStateLocked(FloatingDictationState.Idle)
+            } else {
+                clipboardPort.scheduleClearAfter(CLIPBOARD_CLEAR_DELAY_MS, dictatedText)
+                val published = synchronized(stateLock) {
+                    if (token == sessionGeneration) {
+                        showNoticeLocked(
+                            message = "Copiado (60 s); toca Pegar en Gboard.",
+                            isError = false,
+                        )
+                        true
+                    } else {
+                        false
+                    }
                 }
-
-                TranscriptionOutcome.NoAudioPending,
-                TranscriptionOutcome.AlreadyTranscribing -> {
-                    updateStateLocked(FloatingDictationState.Idle)
+                if (!published) {
+                    clipboardPort.scheduleClearAfter(0L, dictatedText)
                 }
+            }
+            return
+        }
 
-                is TranscriptionOutcome.Failed -> {
-                    showNoticeLocked(
-                        message = "Error al transcribir (${outcome.error}).",
-                        isError = true,
+        when (val plan = TextInsertionCalculator.calculate(currentSnapshot, dictatedText)) {
+            is TextInsertionPlan.DirectInsert -> {
+                val inserted = focusPort.insertText(
+                    expected = expectedFingerprint,
+                    newText = plan.fullText,
+                    cursorEnd = plan.cursorPosition,
+                )
+                if (synchronized(stateLock) { token != sessionGeneration }) {
+                    return
+                }
+                if (inserted) {
+                    synchronized(stateLock) {
+                        if (token == sessionGeneration) {
+                            updateStateLocked(FloatingDictationState.Idle)
+                        }
+                    }
+                } else {
+                    pasteOrFallbackOutsideLock(
+                        token = token,
+                        expectedFingerprint = expectedFingerprint,
+                        text = dictatedText,
+                        fallbackNotice = "No se pudo insertar; copiado 60 s y guardado en historial.",
                     )
                 }
+            }
+
+            is TextInsertionPlan.FallbackRequired -> {
+                pasteOrFallbackOutsideLock(
+                    token = token,
+                    expectedFingerprint = expectedFingerprint,
+                    text = dictatedText,
+                    fallbackNotice = "Sin cursor seguro; copiado 60 s y guardado en historial.",
+                )
             }
         }
     }
 
-    private fun pasteOrFallbackLocked(
+    private fun pasteOrFallbackOutsideLock(
+        token: Long,
         expectedFingerprint: TargetFieldFingerprint,
         text: String,
         fallbackNotice: String,
     ) {
         clipboardPort.copySensitive(text)
-        if (focusPort.pasteAtCursor(expectedFingerprint)) {
+        if (synchronized(stateLock) { token != sessionGeneration }) {
+            clipboardPort.scheduleClearAfter(0L, text)
+            return
+        }
+        val pasted = focusPort.pasteAtCursor(expectedFingerprint)
+        if (synchronized(stateLock) { token != sessionGeneration }) {
+            clipboardPort.scheduleClearAfter(0L, text)
+            return
+        }
+        if (pasted) {
             clipboardPort.scheduleClearAfter(PASTE_CLIPBOARD_CLEAR_DELAY_MS, text)
-            updateStateLocked(FloatingDictationState.Idle)
+            val published = synchronized(stateLock) {
+                if (token == sessionGeneration) {
+                    updateStateLocked(FloatingDictationState.Idle)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!published) {
+                clipboardPort.scheduleClearAfter(0L, text)
+            }
         } else {
             clipboardPort.scheduleClearAfter(CLIPBOARD_CLEAR_DELAY_MS, text)
-            showNoticeLocked(message = fallbackNotice, isError = false)
+            val published = synchronized(stateLock) {
+                if (token == sessionGeneration) {
+                    showNoticeLocked(message = fallbackNotice, isError = false)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!published) {
+                clipboardPort.scheduleClearAfter(0L, text)
+            }
         }
     }
 

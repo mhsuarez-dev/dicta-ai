@@ -121,6 +121,15 @@ object OverlayTranscribingPolicy {
         val safeIndex = ((stepIndex % labels.size) + labels.size) % labels.size
         return labels[safeIndex]
     }
+
+    fun shouldRelayoutRecordingTick(
+        prevState: FloatingDictationState?,
+        nextState: FloatingDictationState,
+    ): Boolean = !(
+        prevState is FloatingDictationState.Recording &&
+            nextState is FloatingDictationState.Recording &&
+            prevState.warningFiveMin == nextState.warningFiveMin
+        )
 }
 
 enum class CancelTapOutcome {
@@ -273,7 +282,7 @@ class FloatingDictationService : Service() {
                 }
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -635,6 +644,16 @@ class FloatingDictationService : Service() {
         val label = primaryLabel ?: return
         val cancelBtn = cancelButton ?: return
         val params = layoutParams ?: return
+        if (state is FloatingDictationState.Recording &&
+            !OverlayTranscribingPolicy.shouldRelayoutRecordingTick(prevState, state)
+        ) {
+            label.text = getString(
+                R.string.floating_recording_label,
+                formatElapsed(state.elapsedMs),
+            )
+            return
+        }
+
         val density = resources.displayMetrics.density
         val padH = (14 * density).toInt()
         val padV = (10 * density).toInt()

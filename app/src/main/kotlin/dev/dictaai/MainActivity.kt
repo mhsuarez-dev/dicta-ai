@@ -283,12 +283,6 @@ fun DictaHomeScreen(
     val hasActiveTransfer = catalogSnapshot.models.any {
         it.status is ModelInstallStatus.Downloading || it.status is ModelInstallStatus.Verifying
     }
-    LaunchedEffect(hasActiveTransfer) {
-        while (hasActiveTransfer) {
-            DictaSessionController.refreshSnapshot()
-            delay(250L)
-        }
-    }
 
     if (showAccessibilityDisclosure) {
         AlertDialog(

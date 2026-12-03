@@ -42,6 +42,7 @@ import dev.dictaai.stt.HttpsSttDownloader
 import dev.dictaai.stt.SafeTarBz2Extractor
 import dev.dictaai.stt.SherpaOnnxSttEngine
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -64,6 +65,64 @@ data class SttCatalogUiState(
     val catalogMessage: String? = null,
     val pendingMeteredModelId: String? = null,
 )
+
+internal class CatalogSnapshotCache(
+    private val backgroundExecutor: Executor,
+) {
+    private val publishLock = Any()
+    private val _catalogUiState = MutableStateFlow(SttCatalogUiState())
+    val catalogUiState: StateFlow<SttCatalogUiState> = _catalogUiState.asStateFlow()
+
+    val hasActiveModel: Boolean
+        get() = activeModelIdFromCache() != null
+
+    fun activeModelIdFromCache(): String? = _catalogUiState.value.snapshot.activeModelId
+
+    fun refreshSnapshotAsync(
+        catalog: SttCatalogController,
+        onUpdated: ((SttCatalogSnapshot) -> Unit)? = null,
+    ) {
+        backgroundExecutor.execute {
+            updateFromCatalogSerialized(
+                catalog = catalog,
+                onUpdated = onUpdated,
+            )
+        }
+    }
+
+    fun updateFromCatalogSerialized(
+        catalog: SttCatalogController,
+        transform: (SttCatalogUiState, SttCatalogSnapshot) -> SttCatalogUiState = { state, snap ->
+            state.copy(snapshot = snap)
+        },
+        onUpdated: ((SttCatalogSnapshot) -> Unit)? = null,
+    ) {
+        publishSerialized(
+            snapshotProvider = { catalog.snapshot() },
+            transform = transform,
+            onUpdated = onUpdated,
+        )
+    }
+
+    fun publishSerialized(
+        snapshotProvider: () -> SttCatalogSnapshot,
+        transform: (SttCatalogUiState, SttCatalogSnapshot) -> SttCatalogUiState = { state, snap ->
+            state.copy(snapshot = snap)
+        },
+        onUpdated: ((SttCatalogSnapshot) -> Unit)? = null,
+    ) {
+        val updatedSnapshot = synchronized(publishLock) {
+            val snap = snapshotProvider()
+            _catalogUiState.update { state -> transform(state, snap) }
+            snap
+        }
+        onUpdated?.invoke(updatedSnapshot)
+    }
+
+    fun updateUiState(transform: (SttCatalogUiState) -> SttCatalogUiState) {
+        _catalogUiState.update(transform)
+    }
+}
 
 data class GlobalPermissionStatus(
     val hasMic: Boolean = false,
@@ -99,20 +158,19 @@ object DictaSessionController {
     private const val KEY_AUTO_STOP_SILENCE_MS = "auto_stop_silence_ms"
 
     private val initLock = Any()
+    private val prefsOverrideLock = Any()
     private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val transcriptionExecutor = Executors.newSingleThreadExecutor()
     private val historyExecutor = Executors.newSingleThreadExecutor()
     private val controlExecutor = Executors.newSingleThreadExecutor()
+    private val prefsExecutor = Executors.newSingleThreadExecutor()
     private val progressThrottleNs = TimeUnit.MILLISECONDS.toNanos(150L)
     private val historyReady = CountDownLatch(1)
 
     @Volatile
     private var initialized = false
 
-    @Volatile
     private var idleOpacityOverridden = false
-
-    @Volatile
     private var autoStopOverridden = false
 
     @Volatile
@@ -146,8 +204,8 @@ object DictaSessionController {
     private lateinit var globalCoordinator: GlobalDictationCoordinator
     private val sttEngine = SherpaOnnxSttEngine()
 
-    private val _catalogUiState = MutableStateFlow(SttCatalogUiState())
-    val catalogUiState: StateFlow<SttCatalogUiState> = _catalogUiState.asStateFlow()
+    private val catalogCache = CatalogSnapshotCache(backgroundExecutor = controlExecutor)
+    val catalogUiState: StateFlow<SttCatalogUiState> = catalogCache.catalogUiState
 
     private val _uiState = MutableStateFlow(DictaMainUiState())
     val uiState: StateFlow<DictaMainUiState> = _uiState.asStateFlow()
@@ -260,32 +318,46 @@ object DictaSessionController {
 
             initialized = true
 
-            controlExecutor.execute {
+            prefsExecutor.execute {
                 val prefs = resolvedAppContext.getSharedPreferences(
                     OVERLAY_PREFS_NAME,
                     Context.MODE_PRIVATE,
                 )
-                if (!idleOpacityOverridden) {
-                    val storedOpacity = prefs.getFloat(
-                        KEY_FLOATING_IDLE_OPACITY,
-                        OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY,
-                    )
-                    val clampedOpacity = OverlayAppearancePolicy.clampIdleOpacity(storedOpacity)
-                    if (!idleOpacityOverridden) {
-                        _uiState.update { it.copy(floatingIdleOpacity = clampedOpacity) }
+                val storedOpacity = prefs.getFloat(
+                    KEY_FLOATING_IDLE_OPACITY,
+                    OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY,
+                )
+                val clampedOpacity = OverlayAppearancePolicy.clampIdleOpacity(storedOpacity)
+                val storedAutoStop = prefs.getLong(
+                    KEY_AUTO_STOP_SILENCE_MS,
+                    EndOfSpeechDetector.DEFAULT_SILENCE_TIMEOUT_MS,
+                ).coerceAtLeast(0L)
+
+                synchronized(prefsOverrideLock) {
+                    _uiState.update { state ->
+                        state.copy(
+                            floatingIdleOpacity = if (idleOpacityOverridden) {
+                                state.floatingIdleOpacity
+                            } else {
+                                clampedOpacity
+                            },
+                            autoStopSilenceMs = if (autoStopOverridden) {
+                                state.autoStopSilenceMs
+                            } else {
+                                storedAutoStop
+                            },
+                        )
                     }
                 }
-                if (!autoStopOverridden) {
-                    val storedAutoStop = prefs.getLong(
-                        KEY_AUTO_STOP_SILENCE_MS,
-                        EndOfSpeechDetector.DEFAULT_SILENCE_TIMEOUT_MS,
-                    ).coerceAtLeast(0L)
-                    if (!autoStopOverridden) {
-                        _uiState.update { it.copy(autoStopSilenceMs = storedAutoStop) }
-                    }
-                }
-                val refreshedSnapshot = createdCatalog.refreshIntegrity()
-                _catalogUiState.update { it.copy(snapshot = refreshedSnapshot) }
+            }
+
+            controlExecutor.execute {
+                catalogCache.publishSerialized(
+                    snapshotProvider = { createdCatalog.refreshIntegrity() },
+                    onUpdated = { refreshedSnapshot ->
+                        syncActiveModelState(refreshedSnapshot)
+                    },
+                )
                 refreshPermissionState(resolvedAppContext)
             }
 
@@ -382,10 +454,12 @@ object DictaSessionController {
 
     fun setFloatingIdleOpacity(opacity: Float) {
         val clamped = OverlayAppearancePolicy.clampIdleOpacity(opacity)
-        idleOpacityOverridden = true
-        _uiState.update { it.copy(floatingIdleOpacity = clamped) }
+        synchronized(prefsOverrideLock) {
+            idleOpacityOverridden = true
+            _uiState.update { it.copy(floatingIdleOpacity = clamped) }
+        }
         val context = appContext ?: return
-        controlExecutor.execute {
+        prefsExecutor.execute {
             context.getSharedPreferences(OVERLAY_PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putFloat(KEY_FLOATING_IDLE_OPACITY, clamped)
@@ -395,10 +469,12 @@ object DictaSessionController {
 
     fun setAutoStopSilenceMs(ms: Long) {
         val sanitized = ms.coerceAtLeast(0L)
-        autoStopOverridden = true
-        _uiState.update { it.copy(autoStopSilenceMs = sanitized) }
+        synchronized(prefsOverrideLock) {
+            autoStopOverridden = true
+            _uiState.update { it.copy(autoStopSilenceMs = sanitized) }
+        }
         val context = appContext ?: return
-        controlExecutor.execute {
+        prefsExecutor.execute {
             context.getSharedPreferences(OVERLAY_PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putLong(KEY_AUTO_STOP_SILENCE_MS, sanitized)
@@ -452,8 +528,7 @@ object DictaSessionController {
         } else {
             true
         }
-        val activeModelId = catalogController?.snapshot()?.activeModelId
-            ?: _catalogUiState.value.snapshot.activeModelId
+        val activeModelId = catalogCache.activeModelIdFromCache()
         return PermissionReadout(
             global = GlobalDictationPermissions(
                 hasMic = hasMic,
@@ -466,16 +541,21 @@ object DictaSessionController {
         )
     }
 
-    fun refreshSnapshot() {
-        val current = catalogController ?: return
-        val snapshot = current.snapshot()
-        _catalogUiState.update { it.copy(snapshot = snapshot) }
+    private fun syncActiveModelState(snapshot: SttCatalogSnapshot) {
+        val hasActive = snapshot.activeModelId != null
         _uiState.update { state ->
             state.copy(
                 globalPermissions = state.globalPermissions.copy(
-                    hasActiveModel = snapshot.activeModelId != null,
+                    hasActiveModel = hasActive,
                 ),
             )
+        }
+    }
+
+    fun refreshSnapshot() {
+        val current = catalogController ?: return
+        catalogCache.refreshSnapshotAsync(current) { snapshot ->
+            syncActiveModelState(snapshot)
         }
     }
 
@@ -485,7 +565,7 @@ object DictaSessionController {
         meteredConfirmed: Boolean,
     ) {
         val current = catalogController ?: return
-        _catalogUiState.update {
+        catalogCache.updateUiState {
             it.copy(
                 pendingMeteredModelId = null,
                 catalogMessage = null,
@@ -503,63 +583,63 @@ object DictaSessionController {
                     val isFinal = totalBytes > 0L && bytesRead >= totalBytes
                     if (isFinal || nowNs - prevNs >= progressThrottleNs) {
                         if (lastProgressAtNs.compareAndSet(prevNs, nowNs) || isFinal) {
-                            _catalogUiState.update { it.copy(snapshot = current.snapshot()) }
+                            catalogCache.updateFromCatalogSerialized(current)
                         }
                     }
                 },
             )
-            val updatedSnapshot = current.snapshot()
-            _catalogUiState.update { state ->
-                when (result) {
-                    is DownloadStartResult.Completed -> state.copy(
-                        snapshot = updatedSnapshot,
-                        catalogMessage = "Modelo ${result.modelId} instalado y verificado.",
-                    )
-                    DownloadStartResult.AlreadyInstalled -> state.copy(
-                        snapshot = updatedSnapshot,
-                        catalogMessage = "El modelo ya está instalado.",
-                    )
-                    is DownloadStartResult.AlreadyDownloading -> state.copy(
-                        snapshot = updatedSnapshot,
-                        catalogMessage = "Ya hay una descarga en curso (${result.modelId}).",
-                    )
-                    DownloadStartResult.MeteredConfirmationRequired -> state.copy(
-                        snapshot = updatedSnapshot,
-                        pendingMeteredModelId = modelId,
-                    )
-                    DownloadStartResult.ModelNotFound -> state.copy(
-                        snapshot = updatedSnapshot,
-                        catalogMessage = "El modelo solicitado no existe en el catálogo.",
-                    )
-                    DownloadStartResult.Cancelled -> state.copy(
-                        snapshot = updatedSnapshot,
-                        catalogMessage = "Descarga cancelada.",
-                    )
-                    is DownloadStartResult.Failed -> state.copy(
-                        snapshot = updatedSnapshot,
-                        catalogMessage = SttErrorMessages.formatCatalogError(result.error),
-                    )
-                }
-            }
-            _uiState.update { state ->
-                state.copy(
-                    globalPermissions = state.globalPermissions.copy(
-                        hasActiveModel = updatedSnapshot.activeModelId != null,
-                    ),
-                )
-            }
+            catalogCache.updateFromCatalogSerialized(
+                catalog = current,
+                transform = { state, updatedSnapshot ->
+                    when (result) {
+                        is DownloadStartResult.Completed -> state.copy(
+                            snapshot = updatedSnapshot,
+                            catalogMessage = "Modelo ${result.modelId} instalado y verificado.",
+                        )
+                        DownloadStartResult.AlreadyInstalled -> state.copy(
+                            snapshot = updatedSnapshot,
+                            catalogMessage = "El modelo ya está instalado.",
+                        )
+                        is DownloadStartResult.AlreadyDownloading -> state.copy(
+                            snapshot = updatedSnapshot,
+                            catalogMessage = "Ya hay una descarga en curso (${result.modelId}).",
+                        )
+                        DownloadStartResult.MeteredConfirmationRequired -> state.copy(
+                            snapshot = updatedSnapshot,
+                            pendingMeteredModelId = modelId,
+                        )
+                        DownloadStartResult.ModelNotFound -> state.copy(
+                            snapshot = updatedSnapshot,
+                            catalogMessage = "El modelo solicitado no existe en el catálogo.",
+                        )
+                        DownloadStartResult.Cancelled -> state.copy(
+                            snapshot = updatedSnapshot,
+                            catalogMessage = "Descarga cancelada.",
+                        )
+                        is DownloadStartResult.Failed -> state.copy(
+                            snapshot = updatedSnapshot,
+                            catalogMessage = SttErrorMessages.formatCatalogError(result.error),
+                        )
+                    }
+                },
+                onUpdated = { updatedSnapshot ->
+                    syncActiveModelState(updatedSnapshot)
+                },
+            )
         }
     }
 
     fun dismissMeteredDialog() {
-        _catalogUiState.update { it.copy(pendingMeteredModelId = null) }
+        catalogCache.updateUiState { it.copy(pendingMeteredModelId = null) }
     }
 
     fun cancelDownload() {
         val current = catalogController ?: return
         controlExecutor.execute {
             current.cancelDownload()
-            _catalogUiState.update { it.copy(snapshot = current.snapshot()) }
+            catalogCache.updateFromCatalogSerialized(current) { updatedSnapshot ->
+                syncActiveModelState(updatedSnapshot)
+            }
         }
     }
 
@@ -571,12 +651,11 @@ object DictaSessionController {
                 current.selectActiveModel(modelId)
             }
             if (result == null) {
-                _catalogUiState.update {
+                catalogCache.updateUiState {
                     it.copy(catalogMessage = "Espera a que termine la transcripción actual.")
                 }
                 return@execute
             }
-            val updatedSnapshot = current.snapshot()
             val message = when (result) {
                 is SelectModelResult.Selected -> "Modelo activo: ${result.modelId}"
                 SelectModelResult.ModelNotFound -> "El modelo no existe en el catálogo."
@@ -584,19 +663,18 @@ object DictaSessionController {
                 SelectModelResult.BusyDownloading -> "Espera a que termine la descarga actual."
                 SelectModelResult.ModelCorrupted -> "El modelo está dañado; vuelve a descargarlo."
             }
-            _catalogUiState.update {
-                it.copy(
-                    snapshot = updatedSnapshot,
-                    catalogMessage = message,
-                )
-            }
-            _uiState.update { state ->
-                state.copy(
-                    globalPermissions = state.globalPermissions.copy(
-                        hasActiveModel = updatedSnapshot.activeModelId != null,
-                    ),
-                )
-            }
+            catalogCache.updateFromCatalogSerialized(
+                catalog = current,
+                transform = { state, updatedSnapshot ->
+                    state.copy(
+                        snapshot = updatedSnapshot,
+                        catalogMessage = message,
+                    )
+                },
+                onUpdated = { updatedSnapshot ->
+                    syncActiveModelState(updatedSnapshot)
+                },
+            )
         }
     }
 
@@ -608,12 +686,11 @@ object DictaSessionController {
                 current.deleteModel(modelId)
             }
             if (result == null) {
-                _catalogUiState.update {
+                catalogCache.updateUiState {
                     it.copy(catalogMessage = "Espera a que termine la transcripción actual.")
                 }
                 return@execute
             }
-            val updatedSnapshot = current.snapshot()
             val message = when (result) {
                 is DeleteModelResult.Deleted -> "Modelo ${result.modelId} eliminado."
                 DeleteModelResult.ModelNotFound -> "El modelo no existe en el catálogo."
@@ -621,19 +698,18 @@ object DictaSessionController {
                 DeleteModelResult.BlockedWhileDownloading -> "Cancela la descarga en curso antes de borrar."
                 DeleteModelResult.StorageError -> "No se pudo eliminar el modelo del almacenamiento."
             }
-            _catalogUiState.update {
-                it.copy(
-                    snapshot = updatedSnapshot,
-                    catalogMessage = message,
-                )
-            }
-            _uiState.update { state ->
-                state.copy(
-                    globalPermissions = state.globalPermissions.copy(
-                        hasActiveModel = updatedSnapshot.activeModelId != null,
-                    ),
-                )
-            }
+            catalogCache.updateFromCatalogSerialized(
+                catalog = current,
+                transform = { state, updatedSnapshot ->
+                    state.copy(
+                        snapshot = updatedSnapshot,
+                        catalogMessage = message,
+                    )
+                },
+                onUpdated = { updatedSnapshot ->
+                    syncActiveModelState(updatedSnapshot)
+                },
+            )
         }
     }
 
