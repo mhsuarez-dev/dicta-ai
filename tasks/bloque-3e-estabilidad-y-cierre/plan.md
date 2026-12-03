@@ -61,3 +61,10 @@
 | `C4` | `T5`: Unitario `:app` con política/nodo fake (`AccessibilityRefreshPolicyTest`) — `refresh()` previo a `extractRawNodeInfo()` y aborto si `false` | `VERDE` | `:app:testDebugUnitTest` (`4598b97` → `ab8db1a`), `BUILD SUCCESSFUL` |
 | `C5` | `T6`: Tabla `:app` + política (`FloatingUxAndKeepPasteTest`) — `clampIdleOpacity` (`<0.15f`, `>1.0f`, `NaN`, `±Infinity`) y ticks `Recording` sin re-layout | `VERDE` | `:app:testDebugUnitTest` (`4598b97` → `ab8db1a`), `BUILD SUCCESSFUL` |
 
+## Verificación de Correcciones (`/revisar` — `2026-12-03`)
+
+- **Rango auditado**: `42a0fc7..3025158` (ancla `4598b97`, implementación `ab8db1a`, cierre `3025158`).
+- **Confirmación**: `8/8` (`🔴-1`, `🔴-2`, `🟡-1`..`🟡-5` y Moonshine `C1` **`confirmado`**).
+- **Determinista**: `verificar-cierre.mjs --verify-red` (`PASA`), `153/153` tests (`85` `:core` + `68` `:app`), `lintDebug` (`0` errores), `assembleDebug` (`BUILD SUCCESSFUL`).
+- **Veredicto**: **`APROBADO CON OBSERVACIONES`** (`0 🔴`, `1 🟡-A1` en `CatalogSnapshotCache.publishSerialized`, `3 🟢`).
+
