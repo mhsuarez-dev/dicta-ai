@@ -8,6 +8,8 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import dev.dictaai.accessibility.AccessibilityDiagnostics
+import dev.dictaai.accessibility.AccessibilityStatusResolver
 import dev.dictaai.accessibility.DictaAccessibilityService
 import dev.dictaai.audio.AndroidAudioRecorder
 import dev.dictaai.audio.FileEphemeralAudioStore
@@ -65,6 +67,8 @@ data class GlobalPermissionStatus(
     val hasMic: Boolean = false,
     val hasOverlay: Boolean = false,
     val hasAccessibility: Boolean = false,
+    val hasAccessibilityInSettings: Boolean = false,
+    val accessibilityDiagnostics: String? = null,
     val hasNotifications: Boolean = false,
     val hasActiveModel: Boolean = false,
     val isFloatingServiceRunning: Boolean = false,
@@ -265,9 +269,16 @@ object DictaSessionController {
         refreshSnapshot()
     }
 
+    private data class PermissionReadout(
+        val global: GlobalDictationPermissions,
+        val accessibilityDiagnostics: AccessibilityDiagnostics,
+    )
+
     fun refreshPermissionState(context: Context) {
         if (!initialized) return
-        val perms = readGlobalPermissions(context.applicationContext)
+        val readout = readPermissionReadout(context.applicationContext)
+        val perms = readout.global
+        val diag = readout.accessibilityDiagnostics
         val wasRunning = _uiState.value.globalPermissions.isFloatingServiceRunning
         _uiState.update { state ->
             state.copy(
@@ -275,6 +286,8 @@ object DictaSessionController {
                     hasMic = perms.hasMic,
                     hasOverlay = perms.hasOverlay,
                     hasAccessibility = perms.hasAccessibility,
+                    hasAccessibilityInSettings = diag.enabledInManager || diag.enabledInSettings,
+                    accessibilityDiagnostics = diag.compactSummary(),
                     hasNotifications = perms.hasNotifications,
                     hasActiveModel = perms.hasActiveModel,
                 ),
@@ -288,11 +301,14 @@ object DictaSessionController {
     fun onAccessibilityServiceChanged(active: Boolean) {
         if (!initialized) return
         val context = appContext
-        val hasAccessibility = active || (context != null && DictaAccessibilityService.isEnabled(context))
-        _uiState.update { state ->
-            state.copy(
-                globalPermissions = state.globalPermissions.copy(hasAccessibility = hasAccessibility),
-            )
+        if (context != null) {
+            refreshPermissionState(context)
+        } else {
+            _uiState.update { state ->
+                state.copy(
+                    globalPermissions = state.globalPermissions.copy(hasAccessibility = active),
+                )
+            }
         }
         if (!active) {
             globalCoordinator.onAccessibilityOrOverlayRevoked()
@@ -341,12 +357,17 @@ object DictaSessionController {
     }
 
     fun readGlobalPermissions(context: Context): GlobalDictationPermissions {
+        return readPermissionReadout(context).global
+    }
+
+    private fun readPermissionReadout(context: Context): PermissionReadout {
         val hasMic = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
         val hasOverlay = Settings.canDrawOverlays(context)
-        val hasAccessibility = DictaAccessibilityService.isEnabled(context)
+        val diag = DictaAccessibilityService.inspectDiagnostics(context)
+        val hasAccessibility = AccessibilityStatusResolver.isReadyForFloating(diag.status)
         val hasNotifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 context,
@@ -357,12 +378,15 @@ object DictaSessionController {
         }
         val activeModelId = catalogController?.snapshot()?.activeModelId
             ?: _catalogUiState.value.snapshot.activeModelId
-        return GlobalDictationPermissions(
-            hasMic = hasMic,
-            hasOverlay = hasOverlay,
-            hasAccessibility = hasAccessibility,
-            hasNotifications = hasNotifications,
-            hasActiveModel = activeModelId != null,
+        return PermissionReadout(
+            global = GlobalDictationPermissions(
+                hasMic = hasMic,
+                hasOverlay = hasOverlay,
+                hasAccessibility = hasAccessibility,
+                hasNotifications = hasNotifications,
+                hasActiveModel = activeModelId != null,
+            ),
+            accessibilityDiagnostics = diag,
         )
     }
 

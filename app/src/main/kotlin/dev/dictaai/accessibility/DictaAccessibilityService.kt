@@ -11,15 +11,68 @@ import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import dev.dictaai.core.dictation.TargetFieldFingerprint
 import dev.dictaai.core.dictation.TargetFieldSnapshot
 import dev.dictaai.core.dictation.TargetFocusPort
 import dev.dictaai.session.DictaSessionController
+import java.util.concurrent.atomic.AtomicInteger
+
+enum class AccessibilityConnectionStatus {
+    CONNECTED,
+    ENABLED_BUT_DISCONNECTED,
+    DISABLED,
+}
+
+data class AccessibilityDiagnostics(
+    val isConnected: Boolean,
+    val enabledInManager: Boolean,
+    val enabledInSettings: Boolean,
+    val createCount: Int = 0,
+    val connectedCount: Int = 0,
+    val unbindCount: Int = 0,
+    val destroyCount: Int = 0,
+) {
+    val status: AccessibilityConnectionStatus
+        get() = AccessibilityStatusResolver.resolve(
+            isConnected = isConnected,
+            enabledInManager = enabledInManager,
+            enabledInSettings = enabledInSettings,
+        )
+
+    fun compactSummary(): String =
+        "acc=${status.name} conn=$isConnected mgr=$enabledInManager set=$enabledInSettings " +
+            "c=$createCount sc=$connectedCount ub=$unbindCount d=$destroyCount"
+}
+
+object AccessibilityStatusResolver {
+    fun resolve(
+        isConnected: Boolean,
+        enabledInManager: Boolean,
+        enabledInSettings: Boolean,
+    ): AccessibilityConnectionStatus = when {
+        isConnected -> AccessibilityConnectionStatus.CONNECTED
+        enabledInManager || enabledInSettings -> AccessibilityConnectionStatus.ENABLED_BUT_DISCONNECTED
+        else -> AccessibilityConnectionStatus.DISABLED
+    }
+
+    fun isReadyForFloating(status: AccessibilityConnectionStatus): Boolean =
+        status == AccessibilityConnectionStatus.CONNECTED
+}
 
 class DictaAccessibilityService : AccessibilityService() {
 
+    override fun onCreate() {
+        super.onCreate()
+        createCount.incrementAndGet()
+        activeInstance = this
+        DictaSessionController.ensureInitialized(applicationContext)
+        DictaSessionController.onAccessibilityServiceChanged(active = true)
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        connectedCount.incrementAndGet()
         activeInstance = this
         DictaSessionController.ensureInitialized(applicationContext)
         DictaSessionController.onAccessibilityServiceChanged(active = true)
@@ -27,6 +80,10 @@ class DictaAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         // No se leen ni registran eventos ni contenido de pantalla en segundo plano.
+        if (activeInstance !== this) {
+            activeInstance = this
+            DictaSessionController.onAccessibilityServiceChanged(active = true)
+        }
     }
 
     override fun onInterrupt() {
@@ -34,6 +91,7 @@ class DictaAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        unbindCount.incrementAndGet()
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -42,6 +100,7 @@ class DictaAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        destroyCount.incrementAndGet()
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -49,16 +108,45 @@ class DictaAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    private fun findFocusedInputNode(): AccessibilityNodeInfo? {
+        val serviceFocused = runCatching {
+            findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        }.getOrNull()
+        if (serviceFocused != null) {
+            return serviceFocused
+        }
+
+        val appWindows = runCatching { windows }.getOrNull().orEmpty()
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { it.isFocused || it.isActive }
+
+        for (window in appWindows) {
+            val root = runCatching { window.root }.getOrNull() ?: continue
+            val focused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+            if (focused != null) {
+                if (focused !== root) {
+                    recycleCompat(root)
+                }
+                return focused
+            }
+            recycleCompat(root)
+        }
+
+        val activeRoot = runCatching { rootInActiveWindow }.getOrNull() ?: return null
+        val fallbackFocused = runCatching { activeRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        if (fallbackFocused !== activeRoot) {
+            recycleCompat(activeRoot)
+        }
+        return fallbackFocused
+    }
+
     internal fun readFocusedFieldSnapshot(): TargetFieldSnapshot? {
-        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return null
-        val focused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        val focused = findFocusedInputNode() ?: return null
         try {
-            if (focused == null) return null
             val raw = extractRawNodeInfo(focused)
             return NodeFieldInspector.inspect(raw)
         } finally {
             recycleCompat(focused)
-            recycleCompat(root)
         }
     }
 
@@ -67,10 +155,8 @@ class DictaAccessibilityService : AccessibilityService() {
         newText: String,
         cursorEnd: Int,
     ): Boolean {
-        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return false
-        val focused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        val focused = findFocusedInputNode() ?: return false
         try {
-            if (focused == null) return false
             val snapshot = NodeFieldInspector.inspect(extractRawNodeInfo(focused))
                 ?: return false
 
@@ -104,7 +190,6 @@ class DictaAccessibilityService : AccessibilityService() {
             return true
         } finally {
             recycleCompat(focused)
-            recycleCompat(root)
         }
     }
 
@@ -150,6 +235,11 @@ class DictaAccessibilityService : AccessibilityService() {
         @Volatile
         private var activeInstance: DictaAccessibilityService? = null
 
+        private val createCount = AtomicInteger(0)
+        private val connectedCount = AtomicInteger(0)
+        private val unbindCount = AtomicInteger(0)
+        private val destroyCount = AtomicInteger(0)
+
         override fun currentFocusedField(): TargetFieldSnapshot? {
             return activeInstance?.readFocusedFieldSnapshot()
         }
@@ -166,18 +256,19 @@ class DictaAccessibilityService : AccessibilityService() {
             return activeInstance?.performInsertText(expected, newText, cursorEnd) ?: false
         }
 
-        fun isEnabled(context: Context): Boolean {
-            if (activeInstance != null) return true
+        fun inspectDiagnostics(context: Context): AccessibilityDiagnostics {
+            val isConnected = activeInstance != null
             val expectedComponent = ComponentName(context, DictaAccessibilityService::class.java)
             val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
-            val enabledByManager = am?.getEnabledAccessibilityServiceList(
-                AccessibilityServiceInfo.FEEDBACK_ALL_MASK,
-            )?.any { info ->
-                val svcInfo = info.resolveInfo?.serviceInfo ?: return@any false
-                svcInfo.packageName == expectedComponent.packageName &&
-                    svcInfo.name == expectedComponent.className
-            } == true
-            if (enabledByManager) return true
+            val enabledInManager = runCatching {
+                am?.getEnabledAccessibilityServiceList(
+                    AccessibilityServiceInfo.FEEDBACK_ALL_MASK,
+                )?.any { info ->
+                    val svcInfo = info.resolveInfo?.serviceInfo ?: return@any false
+                    svcInfo.packageName == expectedComponent.packageName &&
+                        svcInfo.name == expectedComponent.className
+                } == true
+            }.getOrDefault(false)
 
             val rawSetting = runCatching {
                 Settings.Secure.getString(
@@ -185,14 +276,31 @@ class DictaAccessibilityService : AccessibilityService() {
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
                 )
             }.getOrNull().orEmpty()
-            if (rawSetting.isBlank()) return false
 
-            val flatShort = expectedComponent.flattenToShortString()
-            val flatFull = expectedComponent.flattenToString()
-            return rawSetting.split(':').any { entry ->
-                entry.equals(flatShort, ignoreCase = true) ||
-                    entry.equals(flatFull, ignoreCase = true)
+            val enabledInSettings = if (rawSetting.isBlank()) {
+                false
+            } else {
+                val flatShort = expectedComponent.flattenToShortString()
+                val flatFull = expectedComponent.flattenToString()
+                rawSetting.split(':').any { entry ->
+                    entry.equals(flatShort, ignoreCase = true) ||
+                        entry.equals(flatFull, ignoreCase = true)
+                }
             }
+
+            return AccessibilityDiagnostics(
+                isConnected = isConnected,
+                enabledInManager = enabledInManager,
+                enabledInSettings = enabledInSettings,
+                createCount = createCount.get(),
+                connectedCount = connectedCount.get(),
+                unbindCount = unbindCount.get(),
+                destroyCount = destroyCount.get(),
+            )
+        }
+
+        fun isEnabled(context: Context): Boolean {
+            return AccessibilityStatusResolver.isReadyForFloating(inspectDiagnostics(context).status)
         }
     }
 }

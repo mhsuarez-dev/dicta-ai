@@ -363,6 +363,12 @@ fun DictaHomeScreen(
                     onOpenAccessibilityDisclosure = {
                         showAccessibilityDisclosure = true
                     },
+                    onOpenAccessibilitySettings = {
+                        openAccessibilitySettings(context)
+                    },
+                    onOpenAppDetailsSettings = {
+                        openAppDetailsSettings(context)
+                    },
                     onRequestNotifications = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -562,6 +568,8 @@ private fun FloatingDictationCard(
     onRequestMic: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilityDisclosure: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenAppDetailsSettings: () -> Unit,
     onRequestNotifications: () -> Unit,
     onToggleService: (Boolean) -> Unit,
 ) {
@@ -595,12 +603,33 @@ private fun FloatingDictationCard(
                 actionLabel = "Ajustes",
                 onAction = onOpenOverlaySettings,
             )
-            PermissionStatusRow(
-                label = "Accesibilidad (inserción en cursor)",
-                granted = permissions.hasAccessibility,
-                actionLabel = "Ver aviso",
-                onAction = onOpenAccessibilityDisclosure,
-            )
+            if (!permissions.hasAccessibility && permissions.hasAccessibilityInSettings) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "• Accesibilidad (inserción en cursor): Activada en Ajustes, pero desconectada por Android",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onOpenAccessibilitySettings) {
+                            Text("Ajustes Acces.")
+                        }
+                        OutlinedButton(onClick = onOpenAppDetailsSettings) {
+                            Text("Batería / App")
+                        }
+                    }
+                }
+            } else {
+                PermissionStatusRow(
+                    label = "Accesibilidad (inserción en cursor)",
+                    granted = permissions.hasAccessibility,
+                    actionLabel = "Ver aviso",
+                    onAction = onOpenAccessibilityDisclosure,
+                )
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 PermissionStatusRow(
                     label = "Notificaciones (Android 13+)",
@@ -618,6 +647,13 @@ private fun FloatingDictationCard(
                     MaterialTheme.colorScheme.error
                 },
             )
+            permissions.accessibilityDiagnostics?.takeIf { it.isNotBlank() }?.let { diagSummary ->
+                Text(
+                    text = diagSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (permissions.isFloatingServiceRunning) {
@@ -682,6 +718,16 @@ private fun openOverlaySettings(context: Context) {
 
 private fun openAccessibilitySettings(context: Context) {
     val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
+}
+
+private fun openAppDetailsSettings(context: Context) {
+    val intent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:${context.packageName}"),
+    ).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching { context.startActivity(intent) }
