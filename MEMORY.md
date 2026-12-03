@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | Bloque 1 — Esqueleto Android + núcleo `:core` + historial Local-First + arnés | hecho y probado | `:core:test` + `:app:testDebugUnitTest` + `:app:assembleDebug` + `:app:lintDebug` |
 | Bloque 2 — Captura efímera (5 min) + catálogo STT 100% local + transcripción offline | hecho y probado (2A, 2B y 2C cerradas y revisadas — `APROBADO`, `0 🔴`, `0 🟡`, tag `v0.2.0`) | `tasks/captura-efimera.md`, `tasks/catalogo-stt-local.md`, `tasks/transcripcion-offline-stt.md` (`832cd87`..`011a1c3`) |
-| Bloque 3 — Botón flotante + Accesibilidad (cursor, sin contraseñas, Gboard) + historial | hecho y probado (3–3E revisados — `APROBADO CON OBSERVACIONES`, `0 🔴`, `1 🟡-A1`) | `tasks/bloque-3-dictado-global/`, `tasks/bloque-3b-ux-flotante-y-paste/`, `tasks/bloque-3c-pegado-largo-y-antibucle/`, `tasks/bloque-3d-velocidad-y-autostop/`, `tasks/bloque-3e-estabilidad-y-cierre/` (`3cff636`..`3025158`) |
+| Bloque 3 — Botón flotante + Accesibilidad (cursor, sin contraseñas, Gboard) + historial | hecho y probado (3–3E revisados — `APROBADO`, `0 🔴`, `0 🟡`) | `tasks/bloque-3-dictado-global/`, `tasks/bloque-3b-ux-flotante-y-paste/`, `tasks/bloque-3c-pegado-largo-y-antibucle/`, `tasks/bloque-3d-velocidad-y-autostop/`, `tasks/bloque-3e-estabilidad-y-cierre/` (`3cff636`..`65891b2`) |
 | Bloque 4 — Catálogo mini-LLM local (pulido acotado secuencial) | pendiente | `docs/PRD.md` § 5 |
 | Bloque 5 — Conectores BYOK solo pulido LLM (HTTPS estricto + Keystore) | pendiente | `docs/PRD.md` § 5 |
 
@@ -34,11 +34,11 @@
 
 ## Última Sesión y Próximos Pasos
 
-- **Última sesión** (`2026-12-03`): **Verificación de Correcciones (`/revisar`, `pro`)** sobre Bloque 3E (`42a0fc7..3025158`) → **`APROBADO CON OBSERVACIONES`** (`0 🔴`, `1 🟡-A1`, `3 🟢`; `8/8` correcciones confirmadas; `153/153` tests en verde).
-- **Siguiente paso**: Validar APK en dispositivo físico (Moonshine largo con botón flotante sobre navegador), resolver o aceptar `🟡-A1` antes de Puerta `1.0` y continuar con **Bloque 4** (mini-LLM local).
+- **Última sesión** (`2026-12-03`): **Verificación de Correcciones (`/revisar`, `pro`)** sobre Bloque 3E (`42a0fc7..65891b2`) → **`APROBADO`** (`0 🔴`, `0 🟡`; `🟡-A1` confirmado; `153/153` tests en verde).
+- **Siguiente paso**: Validar APK en dispositivo físico (Moonshine largo con botón flotante sobre navegador) y continuar con **Bloque 4** (mini-LLM local).
 
 ## Pendientes de Control
 
 - **Hitos diferidos**: ninguno
-- **Observaciones diferidas (`/revisar`)**: `🟡-A1` en `CatalogSnapshotCache.publishSerialized` / `syncActiveModelState` (`onUpdated` fuera de `publishLock`) — bloquea Puerta 1.0
+- **Observaciones diferidas (`/revisar`)**: ninguna — bloquean Puerta 1.0
 - **Anomalías / Rollbacks abiertos**: ninguna

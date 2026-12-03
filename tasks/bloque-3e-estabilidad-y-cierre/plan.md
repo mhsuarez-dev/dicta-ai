@@ -63,8 +63,8 @@
 
 ## Verificación de Correcciones (`/revisar` — `2026-12-03`)
 
-- **Rango auditado**: `42a0fc7..3025158` (ancla `4598b97`, implementación `ab8db1a`, cierre `3025158`).
-- **Confirmación**: `8/8` (`🔴-1`, `🔴-2`, `🟡-1`..`🟡-5` y Moonshine `C1` **`confirmado`**).
-- **Determinista**: `verificar-cierre.mjs --verify-red` (`PASA`), `153/153` tests (`85` `:core` + `68` `:app`), `lintDebug` (`0` errores), `assembleDebug` (`BUILD SUCCESSFUL`).
-- **Veredicto**: **`APROBADO CON OBSERVACIONES`** (`0 🔴`, `1 🟡-A1` en `CatalogSnapshotCache.publishSerialized`, `3 🟢`).
+- **Rango auditado**: `42a0fc7..65891b2` (ancla `4598b97`, implementación `ab8db1a`, fix `🟡-A1` `65891b2`).
+- **Confirmación**: `8/8` + `🟡-A1` **`confirmado`**.
+- **Determinista**: `verificar-cierre.mjs` (`PASA`), `153/153` tests (`85` `:core` + `68` `:app`), `lintDebug` (`0` errores), `assembleDebug` (`BUILD SUCCESSFUL`).
+- **Veredicto**: **`APROBADO`** (`0 🔴`, `0 🟡`).
 
