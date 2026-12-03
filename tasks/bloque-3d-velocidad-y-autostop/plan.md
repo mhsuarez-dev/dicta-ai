@@ -65,3 +65,13 @@
 | Pasadas Moonshine en audio de `45 s` | `3` pasadas (cortado) | `1` pasada sin cortes |
 | Hilos CPU (`sherpa-onnx`) | `2` hilos fijos | Hasta `4` hilos (`1..4`) |
 | Círculo flotante / Opacidad / `✕` | `50 dp` · `30%` · 1 toque | `42 dp` · `40%` · 2 toques (`0,3–3 s`) |
+
+## Revisión Independiente (`/revisar` — `2026-12-03`)
+
+- **Alcance auditado**: Bloque 3 completo (`3 + 3B + 3C + 3D`, rango `v0.2.0..c38015c`), Riesgo `Alto`.
+- **Verificación determinista**: `verificar-cierre.mjs --verify-red` (`PASA`), `:core:test` (`83/83`), `:app:testDebugUnitTest` (`61/61`), `:app:lintDebug` (`0` errores), `:app:assembleDebug` (`BUILD SUCCESSFUL`).
+- **Veredicto**: **`RECHAZADO`** (`2 🔴 Bloqueante`, `5 🟡 Atención`, `5 🟢 Nits`).
+  - `🔴-1`: Inversión de locks (`GlobalDictationCoordinator.stateLock` ↔ `MainLooper` en `AndroidClipboardFallback.copySensitive()`).
+  - `🔴-2`: I/O de disco y `SttCatalogController.lock` ejecutados en el hilo principal de UI (`DictaSessionController` / `MainActivity`).
+  - `🟡-1..🟡-5`: `focused.refresh()` después de validar sensibilidad; `!isEditable` en paquete ajeno copia `60 s`; `controlExecutor` compartido + carrera TOCTOU en `SharedPreferences`; `START_STICKY` + doble `updateViewLayout` cada `100 ms`; cobertura de `clampIdleOpacity` (`NaN`/límites).
+
