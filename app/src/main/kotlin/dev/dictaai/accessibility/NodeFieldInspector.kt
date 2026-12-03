@@ -21,6 +21,36 @@ data class RawNodeInfo(
 
 object NodeFieldInspector {
 
+    private val WEB_BROWSER_PACKAGES = setOf(
+        "com.android.chrome",
+        "com.chrome.beta",
+        "com.chrome.dev",
+        "com.chrome.canary",
+        "org.mozilla.firefox",
+        "org.mozilla.firefox_beta",
+        "com.microsoft.emmx",
+        "com.brave.browser",
+        "com.opera.browser",
+        "com.opera.mini.native",
+        "com.sec.android.app.sbrowser",
+        "com.vivaldi.browser",
+        "com.duckduckgo.mobile.android",
+        "com.kiwibrowser.browser",
+        "com.ecosia.android",
+        "app.vanadium.browser",
+    )
+
+    fun isWebInsertionEnvironment(
+        packageName: String?,
+        className: String?,
+    ): Boolean {
+        val pkg = packageName?.trim().orEmpty()
+        if (pkg in WEB_BROWSER_PACKAGES) return true
+
+        val cls = className?.trim().orEmpty()
+        return cls.contains("WebView", ignoreCase = true)
+    }
+
     fun isSensitiveInputType(
         inputType: Int,
         isPasswordFlag: Boolean,
@@ -50,13 +80,18 @@ object NodeFieldInspector {
 
         val sensitive = isSensitiveInputType(raw.inputType, raw.isPassword)
         val pkg = raw.packageName?.trim().orEmpty()
+        val webEnv = isWebInsertionEnvironment(pkg, raw.className)
         val fingerprint = if (pkg.isEmpty()) {
             null
         } else {
             val fieldKey = raw.viewIdResourceName
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
-                ?: "${raw.className.orEmpty()}@${raw.boundsKey}"
+                ?: if (webEnv) {
+                    "web:${raw.className.orEmpty()}"
+                } else {
+                    "${raw.className.orEmpty()}@${raw.boundsKey}"
+                }
             TargetFieldFingerprint(
                 packageName = pkg,
                 windowId = raw.windowId,
@@ -73,6 +108,7 @@ object NodeFieldInspector {
             selectionStart = if (exposeText) raw.selectionStart else -1,
             selectionEnd = if (exposeText) raw.selectionEnd else -1,
             isShowingHintText = if (exposeText) raw.isShowingHintText else false,
+            preferPasteInsertion = webEnv,
         )
     }
 }

@@ -385,28 +385,59 @@ class GlobalDictationCoordinator(
                         return
                     }
 
-                    when (val plan = TextInsertionCalculator.calculate(currentSnapshot, dictatedText)) {
-                        is TextInsertionPlan.DirectInsert -> {
-                            val inserted = focusPort.insertText(
-                                expected = expectedFingerprint,
-                                newText = plan.fullText,
-                                cursorEnd = plan.cursorPosition,
-                            )
+                    if (currentSnapshot.preferPasteInsertion) {
+                        clipboardPort.copySensitive(dictatedText)
+                        if (focusPort.pasteAtCursor(expectedFingerprint)) {
+                            clipboardPort.scheduleClearAfter(PASTE_CLIPBOARD_CLEAR_DELAY_MS, dictatedText)
+                            updateStateLocked(FloatingDictationState.Idle)
+                        } else {
+                            val plan = TextInsertionCalculator.calculate(currentSnapshot, dictatedText)
+                            val inserted = if (plan is TextInsertionPlan.DirectInsert) {
+                                focusPort.insertText(
+                                    expected = expectedFingerprint,
+                                    newText = plan.fullText,
+                                    cursorEnd = plan.cursorPosition,
+                                )
+                            } else {
+                                false
+                            }
                             if (inserted) {
+                                clipboardPort.scheduleClearAfter(PASTE_CLIPBOARD_CLEAR_DELAY_MS, dictatedText)
                                 updateStateLocked(FloatingDictationState.Idle)
                             } else {
-                                triggerClipboardFallbackLocked(
-                                    text = dictatedText,
-                                    noticeMessage = "No se pudo insertar; copiado 15 s y guardado en historial.",
+                                clipboardPort.scheduleClearAfter(CLIPBOARD_CLEAR_DELAY_MS, dictatedText)
+                                showNoticeLocked(
+                                    message = "Copiado (15 s); toca Pegar en Gboard.",
+                                    isError = false,
                                 )
                             }
                         }
+                    } else {
+                        when (val plan = TextInsertionCalculator.calculate(currentSnapshot, dictatedText)) {
+                            is TextInsertionPlan.DirectInsert -> {
+                                val inserted = focusPort.insertText(
+                                    expected = expectedFingerprint,
+                                    newText = plan.fullText,
+                                    cursorEnd = plan.cursorPosition,
+                                )
+                                if (inserted) {
+                                    updateStateLocked(FloatingDictationState.Idle)
+                                } else {
+                                    pasteOrFallbackLocked(
+                                        expectedFingerprint = expectedFingerprint,
+                                        text = dictatedText,
+                                        fallbackNotice = "No se pudo insertar; copiado 15 s y guardado en historial.",
+                                    )
+                                }
+                            }
 
-                        is TextInsertionPlan.FallbackRequired -> {
-                            triggerClipboardFallbackLocked(
-                                text = dictatedText,
-                                noticeMessage = "Sin cursor seguro; copiado 15 s y guardado en historial.",
-                            )
+                            is TextInsertionPlan.FallbackRequired -> {
+                                pasteOrFallbackLocked(
+                                    expectedFingerprint = expectedFingerprint,
+                                    text = dictatedText,
+                                    fallbackNotice = "Sin cursor seguro; copiado 15 s y guardado en historial.",
+                                )
+                            }
                         }
                     }
                 }
@@ -434,13 +465,19 @@ class GlobalDictationCoordinator(
         }
     }
 
-    private fun triggerClipboardFallbackLocked(
+    private fun pasteOrFallbackLocked(
+        expectedFingerprint: TargetFieldFingerprint,
         text: String,
-        noticeMessage: String,
+        fallbackNotice: String,
     ) {
         clipboardPort.copySensitive(text)
-        clipboardPort.scheduleClearAfter(CLIPBOARD_CLEAR_DELAY_MS, text)
-        showNoticeLocked(message = noticeMessage, isError = false)
+        if (focusPort.pasteAtCursor(expectedFingerprint)) {
+            clipboardPort.scheduleClearAfter(PASTE_CLIPBOARD_CLEAR_DELAY_MS, text)
+            updateStateLocked(FloatingDictationState.Idle)
+        } else {
+            clipboardPort.scheduleClearAfter(CLIPBOARD_CLEAR_DELAY_MS, text)
+            showNoticeLocked(message = fallbackNotice, isError = false)
+        }
     }
 
     private fun showNoticeLocked(
@@ -474,5 +511,6 @@ class GlobalDictationCoordinator(
     companion object {
         const val NOTICE_AUTO_DISMISS_MS: Long = 3_000L
         const val CLIPBOARD_CLEAR_DELAY_MS: Long = 15_000L
+        const val PASTE_CLIPBOARD_CLEAR_DELAY_MS: Long = 1_200L
     }
 }

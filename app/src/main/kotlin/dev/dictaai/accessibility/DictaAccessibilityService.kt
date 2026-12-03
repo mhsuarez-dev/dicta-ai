@@ -113,7 +113,7 @@ class DictaAccessibilityService : AccessibilityService() {
             findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         }.getOrNull()
         if (serviceFocused != null) {
-            return serviceFocused
+            return resolveEditableNode(serviceFocused)
         }
 
         val appWindows = runCatching { windows }.getOrNull().orEmpty()
@@ -127,7 +127,7 @@ class DictaAccessibilityService : AccessibilityService() {
                 if (focused !== root) {
                     recycleCompat(root)
                 }
-                return focused
+                return resolveEditableNode(focused)
             }
             recycleCompat(root)
         }
@@ -137,7 +137,35 @@ class DictaAccessibilityService : AccessibilityService() {
         if (fallbackFocused !== activeRoot) {
             recycleCompat(activeRoot)
         }
-        return fallbackFocused
+        return fallbackFocused?.let { resolveEditableNode(it) }
+    }
+
+    private fun resolveEditableNode(focused: AccessibilityNodeInfo): AccessibilityNodeInfo {
+        if (focused.isEditable || NodeFieldInspector.isSensitiveInputType(focused.inputType, focused.isPassword)) {
+            return focused
+        }
+        var current: AccessibilityNodeInfo = focused
+        val intermediate = mutableListOf<AccessibilityNodeInfo>()
+        for (depth in 0 until 2) {
+            val parent = runCatching { current.parent }.getOrNull() ?: break
+            if (parent === current) {
+                break
+            }
+            if (NodeFieldInspector.isSensitiveInputType(parent.inputType, parent.isPassword)) {
+                recycleCompat(parent)
+                intermediate.forEach { recycleCompat(it) }
+                return focused
+            }
+            if (parent.isEditable) {
+                recycleCompat(focused)
+                intermediate.forEach { recycleCompat(it) }
+                return parent
+            }
+            intermediate.add(parent)
+            current = parent
+        }
+        intermediate.forEach { recycleCompat(it) }
+        return focused
     }
 
     internal fun readFocusedFieldSnapshot(): TargetFieldSnapshot? {
@@ -188,6 +216,28 @@ class DictaAccessibilityService : AccessibilityService() {
                 focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectionArgs)
             }
             return true
+        } finally {
+            recycleCompat(focused)
+        }
+    }
+
+    internal fun performPasteAtCursor(expected: TargetFieldFingerprint): Boolean {
+        val focused = findFocusedInputNode() ?: return false
+        try {
+            val snapshot = NodeFieldInspector.inspect(extractRawNodeInfo(focused))
+                ?: return false
+
+            if (!snapshot.isEditable ||
+                snapshot.isSensitive ||
+                snapshot.fingerprint == null ||
+                snapshot.fingerprint != expected
+            ) {
+                return false
+            }
+
+            return runCatching {
+                focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            }.getOrDefault(false)
         } finally {
             recycleCompat(focused)
         }
@@ -254,6 +304,10 @@ class DictaAccessibilityService : AccessibilityService() {
             cursorEnd: Int,
         ): Boolean {
             return activeInstance?.performInsertText(expected, newText, cursorEnd) ?: false
+        }
+
+        override fun pasteAtCursor(expected: TargetFieldFingerprint): Boolean {
+            return activeInstance?.performPasteAtCursor(expected) ?: false
         }
 
         fun inspectDiagnostics(context: Context): AccessibilityDiagnostics {

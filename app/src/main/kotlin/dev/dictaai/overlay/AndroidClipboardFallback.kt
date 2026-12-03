@@ -9,6 +9,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import dev.dictaai.core.dictation.ClipboardFallbackPort
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class ClipboardClearScheduler(
     private val readCurrentClip: () -> String?,
@@ -152,14 +154,35 @@ class AndroidClipboardFallback(
     )
 
     override fun copySensitive(text: String) {
-        val manager = clipboardManager ?: return
-        val clip = ClipData.newPlainText("dicta-ai", text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            clip.description.extras = PersistableBundle().apply {
-                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        val writeClip = {
+            runCatching {
+                val manager = clipboardManager ?: return@runCatching
+                val clip = ClipData.newPlainText("dicta-ai", text)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    clip.description.extras = PersistableBundle().apply {
+                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                    }
+                }
+                manager.setPrimaryClip(clip)
             }
         }
-        manager.setPrimaryClip(clip)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            writeClip()
+            return
+        }
+        val latch = CountDownLatch(1)
+        val posted = mainHandler.post {
+            try {
+                writeClip()
+            } finally {
+                latch.countDown()
+            }
+        }
+        if (posted) {
+            runCatching {
+                latch.await(COPY_MAIN_LOOPER_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            }
+        }
     }
 
     override fun scheduleClearAfter(
@@ -175,5 +198,9 @@ class AndroidClipboardFallback(
 
     fun onServiceStopping() {
         scheduler.onServiceStopping()
+    }
+
+    private companion object {
+        const val COPY_MAIN_LOOPER_TIMEOUT_MS: Long = 1_500L
     }
 }

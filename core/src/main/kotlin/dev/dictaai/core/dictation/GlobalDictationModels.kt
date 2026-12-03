@@ -14,6 +14,7 @@ data class TargetFieldSnapshot(
     val selectionStart: Int = -1,
     val selectionEnd: Int = -1,
     val isShowingHintText: Boolean = false,
+    val preferPasteInsertion: Boolean = false,
 )
 
 sealed interface TextInsertionPlan {
@@ -55,6 +56,7 @@ interface TargetFocusPort {
     fun currentFocusedField(): TargetFieldSnapshot?
     fun isAccessibilityActive(): Boolean
     fun insertText(expected: TargetFieldFingerprint, newText: String, cursorEnd: Int): Boolean
+    fun pasteAtCursor(expected: TargetFieldFingerprint): Boolean = false
 }
 
 interface ClipboardFallbackPort {
