@@ -27,7 +27,7 @@ class PauseSegmentationAndAntiLoopTest {
     lateinit var tempDir: Path
 
     @Test
-    fun `T2 audio con pausa real divide en 2 segmentos menores o iguales a 320000 y recorta silencios extremos`() {
+    fun `T2 audio con pausa real divide en 2 segmentos menores o iguales a 480000 y recorta silencios extremos`() {
         val sampleRate = 16_000
         val leadingSilence = ShortArray(2 * sampleRate) // 2 s
         val speechA = toneSamples(13 * sampleRate, amplitude = 8_000) // 13 s
@@ -39,7 +39,9 @@ class PauseSegmentationAndAntiLoopTest {
         val pcmPath = tempDir.resolve("speech_with_pause.pcm")
         Files.write(pcmPath, toLittleEndianPcm16(allSamples))
 
-        assertEquals(320_000, AudioPauseSegmenter.HARD_MAX_SAMPLES)
+        assertEquals(480_000, AudioPauseSegmenter.HARD_MAX_SAMPLES)
+        assertEquals(448_000, AudioPauseSegmenter.TARGET_SEGMENT_SAMPLES)
+        assertEquals(352_000, AudioPauseSegmenter.SEARCH_MIN_SAMPLES)
 
         val segments = mutableListOf<FloatArray>()
         val count = AudioPauseSegmenter.readSegments(pcmPath.toString()) { index, total, samples ->
@@ -71,31 +73,54 @@ class PauseSegmentationAndAntiLoopTest {
     }
 
     @Test
-    fun `T2 habla continua mayor a 20 s sin pausas divide en al menos 2 segmentos sin superar 320000 muestras`() {
+    fun `T2 audio Whisper de 25 s se procesa en 1 solo segmento y uno de 50 s en hasta 2 segmentos de hasta 30 s cortados en pausa`() {
         val sampleRate = 16_000
-        val totalSpeechSamples = 26 * sampleRate // 26 s continuos = 416_000 muestras
-        val continuousSpeech = toneSamples(totalSpeechSamples, amplitude = 8_000)
-        val pcmPath = tempDir.resolve("continuous_26s.pcm")
-        Files.write(pcmPath, toLittleEndianPcm16(continuousSpeech))
 
-        val segments = mutableListOf<FloatArray>()
-        val count = AudioPauseSegmenter.readSegments(pcmPath.toString()) { index, total, samples ->
-            assertEquals(segments.size, index)
-            assertTrue(total >= 2)
-            segments.add(samples.copyOf())
+        // 25 s continuos (400_000 muestras <= 480_000) -> 1 solo segmento
+        val speech25s = toneSamples(25 * sampleRate, amplitude = 8_000)
+        val pcm25s = tempDir.resolve("continuous_25s.pcm")
+        Files.write(pcm25s, toLittleEndianPcm16(speech25s))
+
+        val segments25s = mutableListOf<FloatArray>()
+        val count25s = AudioPauseSegmenter.readSegments(pcm25s.toString()) { index, total, samples ->
+            assertEquals(segments25s.size, index)
+            assertEquals(1, total)
+            segments25s.add(samples.copyOf())
+            true
+        }
+        assertEquals(1, count25s)
+        assertEquals(1, segments25s.size)
+        assertEquals(25 * sampleRate, segments25s.single().size)
+
+        // 50 s con pausa breve (~0,3 s = 4_800 muestras) alrededor de los 27,5 s -> <= 2 segmentos <= 480_000 cortados en la pausa
+        val part1 = toneSamples(27 * sampleRate + 8_000, amplitude = 8_000) // 27,5 s
+        val briefPause = ShortArray(4_800) // 0,3 s dentro de [22 s..30 s]
+        val part2 = toneSamples(22 * sampleRate + 3_200, amplitude = 8_000) // 22,2 s -> total 50 s
+        val pcm50s = tempDir.resolve("speech_50s_pause_27s.pcm")
+        Files.write(pcm50s, toLittleEndianPcm16(part1 + briefPause + part2))
+
+        val segments50s = mutableListOf<FloatArray>()
+        val count50s = AudioPauseSegmenter.readSegments(pcm50s.toString()) { index, total, samples ->
+            assertEquals(segments50s.size, index)
+            assertTrue(total <= 2, "Se esperaban <= 2 segmentos, total fue $total")
+            segments50s.add(samples.copyOf())
             true
         }
 
-        assertTrue(count >= 2, "Se esperaban >= 2 segmentos, obtuvo $count")
-        assertTrue(segments.size >= 2)
-        for (segment in segments) {
+        assertTrue(count50s in 1..2, "Se esperaban <= 2 segmentos, obtuvo $count50s")
+        assertEquals(2, segments50s.size)
+        for (segment in segments50s) {
             assertTrue(segment.isNotEmpty())
             assertTrue(
                 segment.size <= AudioPauseSegmenter.HARD_MAX_SAMPLES,
-                "Segmento continuo supera 320_000 muestras: ${segment.size}",
+                "Segmento de 50 s supera 480_000 muestras (30 s): ${segment.size}",
             )
         }
-        assertEquals(totalSpeechSamples, segments.sumOf { it.size })
+        // El primer corte debe quedar cerca de la pausa (~27,5 s..28 s), no antes de SEARCH_MIN_SAMPLES (22 s)
+        assertTrue(
+            segments50s[0].size in AudioPauseSegmenter.SEARCH_MIN_SAMPLES..AudioPauseSegmenter.HARD_MAX_SAMPLES,
+            "Primer segmento fuera de ventana de pausa [352_000..480_000]: ${segments50s[0].size}",
+        )
     }
 
     @Test

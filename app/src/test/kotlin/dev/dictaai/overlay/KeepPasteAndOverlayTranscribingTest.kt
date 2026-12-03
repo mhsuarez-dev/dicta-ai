@@ -150,7 +150,7 @@ class KeepPasteAndOverlayTranscribingTest {
     }
 
     @Test
-    fun `T4 OverlayTranscribingPolicy ignora toques accidentales en Transcribing y formatea progreso`() {
+    fun `T5 OverlayTranscribingPolicy ignora toques accidentales en Transcribing y rota mensajes dinamicos sin fracciones`() {
         assertFalse(
             OverlayTranscribingPolicy.shouldDispatchPrimaryTap(
                 FloatingDictationState.Transcribing(completedChunks = 1, totalChunks = 3),
@@ -168,44 +168,41 @@ class KeepPasteAndOverlayTranscribingTest {
             ),
         )
 
-        assertEquals(
-            "⏳ Transcribiendo…",
-            OverlayTranscribingPolicy.formatTranscribingLabel(
-                completedChunks = 0,
-                totalChunks = 1,
-                baseLabel = "⏳ Transcribiendo…",
-                progressFormatter = { c, t -> "⏳ $c/$t…" },
-            ),
-        )
+        val labels = listOf("Transcribiendo…", "Procesando…", "Casi listo…")
+        val step0 = OverlayTranscribingPolicy.dynamicLabel(0, labels)
+        val step1 = OverlayTranscribingPolicy.dynamicLabel(1, labels)
+        val step2 = OverlayTranscribingPolicy.dynamicLabel(2, labels)
+        val step3 = OverlayTranscribingPolicy.dynamicLabel(3, labels)
 
-        assertEquals(
-            "⏳ 2/4…",
-            OverlayTranscribingPolicy.formatTranscribingLabel(
-                completedChunks = 2,
-                totalChunks = 4,
-                baseLabel = "⏳ Transcribiendo…",
-                progressFormatter = { c, t -> "⏳ $c/$t…" },
-            ),
-        )
+        assertEquals("Transcribiendo…", step0)
+        assertEquals("Procesando…", step1)
+        assertEquals("Casi listo…", step2)
+        assertEquals("Transcribiendo…", step3)
+        for (label in listOf(step0, step1, step2, step3)) {
+            assertFalse("La etiqueta no debe contener fracciones X/Y: $label", label.contains("/"))
+        }
+    }
 
-        // Acota valores fuera de rango
-        assertEquals(
-            "⏳ 3/3…",
-            OverlayTranscribingPolicy.formatTranscribingLabel(
-                completedChunks = 9,
-                totalChunks = 3,
-                baseLabel = "⏳ Transcribiendo…",
-                progressFormatter = { c, t -> "⏳ $c/$t…" },
-            ),
-        )
-        assertEquals(
-            "⏳ 0/3…",
-            OverlayTranscribingPolicy.formatTranscribingLabel(
-                completedChunks = -2,
-                totalChunks = 3,
-                baseLabel = "⏳ Transcribiendo…",
-                progressFormatter = { c, t -> "⏳ $c/$t…" },
-            ),
-        )
+    @Test
+    fun `T5 CancelConfirmationPolicy exige 2 toques entre 300 ms y 3000 ms y soporta expiracion y reset`() {
+        val policy = CancelConfirmationPolicy()
+
+        // 1.er toque arma la confirmación
+        assertEquals(CancelTapOutcome.ARMED, policy.onCancelTap(nowMs = 1_000L))
+
+        // Rebote accidental (+200 ms < 300 ms) se ignora sin cancelar ni desarmar
+        assertEquals(CancelTapOutcome.IGNORED_DEBOUNCE, policy.onCancelTap(nowMs = 1_200L))
+
+        // 2.º toque válido (+500 ms dentro de [300, 3000]) confirma cancelación
+        assertEquals(CancelTapOutcome.CONFIRMED, policy.onCancelTap(nowMs = 1_500L))
+
+        // Tras expirar (+3500 ms > 3000 ms) vuelve a ARMED sin cancelar
+        policy.reset()
+        assertEquals(CancelTapOutcome.ARMED, policy.onCancelTap(nowMs = 1_000L))
+        assertEquals(CancelTapOutcome.ARMED, policy.onCancelTap(nowMs = 4_500L))
+
+        // Tras reset(), el siguiente toque vuelve a ser ARMED aunque esté a 300 ms
+        policy.reset()
+        assertEquals(CancelTapOutcome.ARMED, policy.onCancelTap(nowMs = 4_800L))
     }
 }

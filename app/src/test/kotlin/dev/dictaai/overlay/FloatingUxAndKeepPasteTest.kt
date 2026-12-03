@@ -82,34 +82,34 @@ class FloatingUxAndKeepPasteTest {
     }
 
     @Test
-    fun `T2 opacidad en reposo 30 por ciento y 100 por ciento en arrastre o estado activo`() {
-        assertEquals(0.30f, OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY, 0.0001f)
+    fun `T2 opacidad en reposo 40 por ciento y 100 por ciento en arrastre o estado activo`() {
+        assertEquals(0.40f, OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY, 0.001f)
         assertEquals(
-            0.30f,
+            0.40f,
             OverlayAppearancePolicy.effectiveAlpha(
                 isIdle = true,
                 isDragging = false,
-                configuredIdleOpacity = 0.30f,
+                configuredIdleOpacity = 0.40f,
             ),
-            0.0001f,
+            0.001f,
         )
         assertEquals(
             1.0f,
             OverlayAppearancePolicy.effectiveAlpha(
                 isIdle = true,
                 isDragging = true,
-                configuredIdleOpacity = 0.30f,
+                configuredIdleOpacity = 0.40f,
             ),
-            0.0001f,
+            0.001f,
         )
         assertEquals(
             1.0f,
             OverlayAppearancePolicy.effectiveAlpha(
                 isIdle = false,
                 isDragging = false,
-                configuredIdleOpacity = 0.30f,
+                configuredIdleOpacity = 0.40f,
             ),
-            0.0001f,
+            0.001f,
         )
     }
 

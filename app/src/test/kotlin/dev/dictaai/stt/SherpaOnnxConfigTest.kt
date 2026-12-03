@@ -69,4 +69,23 @@ class SherpaOnnxConfigTest {
             SherpaModelPathResolver.resolve(moonshineSpec, incompleteMoonshineDir, "es")
         }
     }
+
+    @Test
+    fun `T2 resolveThreadCount limita hilos de SherpaOnnxSttEngine entre 1 y 4`() {
+        val cases = listOf(
+            0 to 1,
+            -2 to 1,
+            1 to 1,
+            2 to 2,
+            4 to 4,
+            8 to 4,
+        )
+        for ((availableProcessors, expectedThreads) in cases) {
+            assertEquals(
+                "Hilos esperados para availableProcessors=$availableProcessors",
+                expectedThreads,
+                SherpaOnnxSttEngine.resolveThreadCount(availableProcessors),
+            )
+        }
+    }
 }
