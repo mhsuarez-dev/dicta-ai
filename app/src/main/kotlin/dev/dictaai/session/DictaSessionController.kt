@@ -111,12 +111,11 @@ internal class CatalogSnapshotCache(
         },
         onUpdated: ((SttCatalogSnapshot) -> Unit)? = null,
     ) {
-        val updatedSnapshot = synchronized(publishLock) {
+        synchronized(publishLock) {
             val snap = snapshotProvider()
             _catalogUiState.update { state -> transform(state, snap) }
-            snap
+            onUpdated?.invoke(snap)
         }
-        onUpdated?.invoke(updatedSnapshot)
     }
 
     fun updateUiState(transform: (SttCatalogUiState) -> SttCatalogUiState) {
@@ -406,7 +405,7 @@ object DictaSessionController {
                     hasAccessibilityInSettings = diag.enabledInManager || diag.enabledInSettings,
                     accessibilityDiagnostics = diag.compactSummary(),
                     hasNotifications = perms.hasNotifications,
-                    hasActiveModel = perms.hasActiveModel,
+                    hasActiveModel = catalogCache.hasActiveModel,
                 ),
             )
         }
