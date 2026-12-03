@@ -1,6 +1,6 @@
 # PRD — dicta-ai
 
-- **Versión**: 0.2.0 · **Fase**: pre-alfa · **Última actualización**: 2026-12-02
+- **Versión**: 0.3.0 · **Fase**: pre-alfa · **Última actualización**: 2026-12-03
 - **Origen**: entrevista inicial + revisión fresca (`RF-1`..`RF-8` resueltos)
 
 > **Documento vivo (tope ~110 líneas)**: Base macro del proyecto y fuente autoritativa de versión/fase. Solo decisiones caras de revertir; el detalle `Intent → Spec → Plan` de cada funcionalidad vive en `tasks/<feature>.md`.

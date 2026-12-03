@@ -5,7 +5,7 @@
 ## Contexto y Estado
 
 - **Resumen**: App Android (Kotlin `2.3.21` + Jetpack Compose BOM `2026.03.01` + módulo `:core` JVM puro) de dictado por voz con **STT 100% local**, pulido LLM opcional (mini-LLM local o BYOK HTTPS), botón flotante compatible con Gboard e historial Local-First.
-- **Versión y fase (espejo)**: `0.2.0 · pre-alfa`
+- **Versión y fase (espejo)**: `0.3.0 · pre-alfa`
 - **Remoto**: `https://github.com/mhsuarez-dev/dicta-ai.git` (rama `main`)
 
 ## Decisiones Registradas
@@ -28,9 +28,9 @@
 | Bloque 4 — Catálogo mini-LLM local (pulido acotado secuencial) | pendiente | `docs/PRD.md` § 5 |
 | Bloque 5 — Conectores BYOK solo pulido LLM (HTTPS estricto + Keystore) | pendiente | `docs/PRD.md` § 5 |
 
-## Cambios sin Publicar (desde último tag `v0.2.0`)
+## Cambios sin Publicar (desde último tag `v0.3.0`)
 
-- `Bloque 3 + 3B + 3C + 3D` implementados (`tasks/bloque-3-dictado-global/`, `tasks/bloque-3b-ux-flotante-y-paste/`, `tasks/bloque-3c-pegado-largo-y-antibucle/`, `tasks/bloque-3d-velocidad-y-autostop/`): botón flotante circular `🎙` (`42 dp`, opacidad `15%–100%`, defecto `40%`), zona inferior `✕`, textos dinámicos en `Transcribing` (sin `X/Y`) y confirmación inline 2 toques en `✕` (`0,3–3 s`) sin perder foco Gboard; auto-detención por silencio (`EndOfSpeechDetector`, defecto `2 s`, selector `Off/1,5 s/2 s/3 s`); segmentación STT adaptada por familia (Whisper `≤ 30 s` en 1 pasada y corte en pausas `~28 s` si `> 30 s`; Moonshine sin cortes por tiempo) + `4` hilos CPU (`resolveThreadCount`); `ACTION_PASTE` prioritario en todo editable no sensible + rescate `60 s` y filtro anti-bucle Whisper Tiny (`≥ 3`).
+- Ninguno (tag `v0.3.0` cerrado y publicado).
 
 ## Última Sesión y Próximos Pasos
 
