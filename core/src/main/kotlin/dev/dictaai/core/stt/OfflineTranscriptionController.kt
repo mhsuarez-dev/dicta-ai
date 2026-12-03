@@ -130,11 +130,7 @@ class OfflineTranscriptionController(
             captureController.consumeAndDelete { handle ->
                 val chunkTexts = mutableListOf<String>()
                 try {
-                    Pcm16ChunkReader.readChunks(
-                        pcmPath = handle.absolutePath,
-                        chunkSamples = chunkSamples,
-                        maxSamples = maxSamples,
-                    ) { chunkIndex, totalChunks, samples ->
+                    val handleChunk: (Int, Int, FloatArray) -> Boolean = { chunkIndex, totalChunks, samples ->
                         if (cancelRequested.get()) {
                             throw CancelledAbortException()
                         }
@@ -148,9 +144,9 @@ class OfflineTranscriptionController(
                         } catch (_: Throwable) {
                             throw DecodeAbortException()
                         }
-                        val trimmed = decoded.trim()
-                        if (trimmed.isNotEmpty()) {
-                            chunkTexts.add(trimmed)
+                        val cleanedChunk = WhisperRepetitionCleaner.clean(decoded.trim())
+                        if (cleanedChunk.isNotEmpty()) {
+                            chunkTexts.add(cleanedChunk)
                         }
                         val done = chunkIndex + 1
                         state = TranscriptionState.Transcribing(
@@ -164,6 +160,21 @@ class OfflineTranscriptionController(
                         }
                         true
                     }
+
+                    if (chunkSamples >= AudioPauseSegmenter.MIN_SEGMENTABLE_CHUNK_SAMPLES) {
+                        AudioPauseSegmenter.readSegments(
+                            pcmPath = handle.absolutePath,
+                            maxSamples = maxSamples,
+                            onSegment = handleChunk,
+                        )
+                    } else {
+                        Pcm16ChunkReader.readChunks(
+                            pcmPath = handle.absolutePath,
+                            chunkSamples = chunkSamples,
+                            maxSamples = maxSamples,
+                            onChunk = handleChunk,
+                        )
+                    }
                 } catch (e: CancelledAbortException) {
                     throw e
                 } catch (e: DecodeAbortException) {
@@ -176,7 +187,7 @@ class OfflineTranscriptionController(
                     throw CancelledAbortException()
                 }
 
-                val finalText = chunkTexts.joinToString(" ")
+                val finalText = WhisperRepetitionCleaner.clean(chunkTexts.joinToString(" "))
                 if (finalText.isBlank()) {
                     return@consumeAndDelete TranscriptionOutcome.NoSpeechDetected(
                         languageFallbackNotice = fallbackNotice,

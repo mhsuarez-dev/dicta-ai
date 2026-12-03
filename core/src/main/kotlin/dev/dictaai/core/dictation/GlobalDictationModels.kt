@@ -44,7 +44,10 @@ sealed interface FloatingDictationState {
         val warningFiveMin: Boolean,
     ) : FloatingDictationState
 
-    data object Transcribing : FloatingDictationState
+    data class Transcribing(
+        val completedChunks: Int = 0,
+        val totalChunks: Int = 0,
+    ) : FloatingDictationState
 
     data class Notice(
         val message: String,

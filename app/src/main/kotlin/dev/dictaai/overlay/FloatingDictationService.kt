@@ -107,6 +107,22 @@ object DismissZoneGeometry {
     }
 }
 
+object OverlayTranscribingPolicy {
+    fun shouldDispatchPrimaryTap(state: FloatingDictationState): Boolean =
+        state !is FloatingDictationState.Transcribing
+
+    fun formatTranscribingLabel(
+        completedChunks: Int,
+        totalChunks: Int,
+        baseLabel: String,
+        progressFormatter: (completed: Int, total: Int) -> String,
+    ): String {
+        if (totalChunks <= 1) return baseLabel
+        val clampedCompleted = completedChunks.coerceIn(0, totalChunks)
+        return progressFormatter(clampedCompleted, totalChunks)
+    }
+}
+
 class FloatingDictationService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -327,7 +343,10 @@ class FloatingDictationService : Service() {
                             )
                         }
                     } else {
-                        DictaSessionController.onGlobalPrimaryTap()
+                        val currentState = lastObservedState ?: FloatingDictationState.Idle
+                        if (OverlayTranscribingPolicy.shouldDispatchPrimaryTap(currentState)) {
+                            DictaSessionController.onGlobalPrimaryTap()
+                        }
                     }
                     true
                 }
@@ -550,7 +569,7 @@ class FloatingDictationService : Service() {
                 )
             }
 
-            FloatingDictationState.Transcribing -> {
+            is FloatingDictationState.Transcribing -> {
                 mainHandler.removeCallbacks(tickRunnable)
                 params.width = WindowManager.LayoutParams.WRAP_CONTENT
                 params.height = WindowManager.LayoutParams.WRAP_CONTENT
@@ -559,8 +578,15 @@ class FloatingDictationService : Service() {
                 container.background = buildPillDrawable(COLOR_TRANSCRIBING)
                 label.gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                label.text = getString(R.string.floating_transcribing_label)
-                cancelBtn.visibility = View.GONE
+                label.text = OverlayTranscribingPolicy.formatTranscribingLabel(
+                    completedChunks = state.completedChunks,
+                    totalChunks = state.totalChunks,
+                    baseLabel = getString(R.string.floating_transcribing_label),
+                    progressFormatter = { completed, total ->
+                        getString(R.string.floating_transcribing_progress_label, completed, total)
+                    },
+                )
+                cancelBtn.visibility = View.VISIBLE
                 container.alpha = OverlayAppearancePolicy.effectiveAlpha(
                     isIdle = false,
                     isDragging = isDragging,

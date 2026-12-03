@@ -40,7 +40,7 @@ class GlobalDictationCoordinator(
                     updateStateLocked(FloatingDictationState.Idle)
                 }
 
-                FloatingDictationState.Transcribing -> {
+                is FloatingDictationState.Transcribing -> {
                     sessionGeneration++
                     activeTargetFingerprint = null
                     transcriptionController.cancelTranscription()
@@ -61,7 +61,7 @@ class GlobalDictationCoordinator(
                                 )
                             } else {
                                 val token = ++sessionGeneration
-                                updateStateLocked(FloatingDictationState.Transcribing)
+                                updateStateLocked(FloatingDictationState.Transcribing())
                                 pendingAsyncTask = { executeTranscription(token, expectedFingerprint) }
                                 state
                             }
@@ -131,7 +131,7 @@ class GlobalDictationCoordinator(
                         )
                     } else {
                         val token = ++sessionGeneration
-                        updateStateLocked(FloatingDictationState.Transcribing)
+                        updateStateLocked(FloatingDictationState.Transcribing())
                         pendingAsyncTask = { executeTranscription(token, expectedFingerprint) }
                         state
                     }
@@ -181,7 +181,7 @@ class GlobalDictationCoordinator(
                 updateStateLocked(FloatingDictationState.Idle)
             }
 
-            FloatingDictationState.Transcribing -> {
+            is FloatingDictationState.Transcribing -> {
                 sessionGeneration++
                 activeTargetFingerprint = null
                 transcriptionController.cancelTranscription()
@@ -214,7 +214,7 @@ class GlobalDictationCoordinator(
                 )
             }
 
-            FloatingDictationState.Transcribing -> {
+            is FloatingDictationState.Transcribing -> {
                 sessionGeneration++
                 activeTargetFingerprint = null
                 transcriptionController.cancelTranscription()
@@ -246,7 +246,7 @@ class GlobalDictationCoordinator(
                         updateStateLocked(FloatingDictationState.Idle)
                     } else {
                         val token = ++sessionGeneration
-                        updateStateLocked(FloatingDictationState.Transcribing)
+                        updateStateLocked(FloatingDictationState.Transcribing())
                         pendingAsyncTask = { executeTranscription(token, expectedFingerprint) }
                         state
                     }
@@ -348,6 +348,18 @@ class GlobalDictationCoordinator(
     ) {
         val outcome = transcriptionController.transcribePending(
             languageMode = languageProvider(),
+            onProgress = { completed, total ->
+                synchronized(stateLock) {
+                    if (token == sessionGeneration && state is FloatingDictationState.Transcribing) {
+                        updateStateLocked(
+                            FloatingDictationState.Transcribing(
+                                completedChunks = completed,
+                                totalChunks = total,
+                            ),
+                        )
+                    }
+                }
+            },
         )
 
         synchronized(stateLock) {
@@ -372,10 +384,23 @@ class GlobalDictationCoordinator(
                     }
 
                     val currentSnapshot = focusPort.currentFocusedField()
-                    if (currentSnapshot == null ||
-                        !currentSnapshot.isEditable ||
-                        currentSnapshot.isSensitive ||
-                        currentSnapshot.fingerprint == null ||
+                    if (currentSnapshot != null && currentSnapshot.isSensitive) {
+                        showNoticeLocked(
+                            message = "Cambio de pantalla; guardado en historial.",
+                            isError = false,
+                        )
+                        return
+                    }
+                    if (currentSnapshot == null || !currentSnapshot.isEditable) {
+                        clipboardPort.copySensitive(dictatedText)
+                        clipboardPort.scheduleClearAfter(CLIPBOARD_CLEAR_DELAY_MS, dictatedText)
+                        showNoticeLocked(
+                            message = "Foco perdido; copiado 60 s y guardado en historial.",
+                            isError = false,
+                        )
+                        return
+                    }
+                    if (currentSnapshot.fingerprint == null ||
                         currentSnapshot.fingerprint != expectedFingerprint
                     ) {
                         showNoticeLocked(
@@ -407,7 +432,7 @@ class GlobalDictationCoordinator(
                             } else {
                                 clipboardPort.scheduleClearAfter(CLIPBOARD_CLEAR_DELAY_MS, dictatedText)
                                 showNoticeLocked(
-                                    message = "Copiado (15 s); toca Pegar en Gboard.",
+                                    message = "Copiado (60 s); toca Pegar en Gboard.",
                                     isError = false,
                                 )
                             }
@@ -426,7 +451,7 @@ class GlobalDictationCoordinator(
                                     pasteOrFallbackLocked(
                                         expectedFingerprint = expectedFingerprint,
                                         text = dictatedText,
-                                        fallbackNotice = "No se pudo insertar; copiado 15 s y guardado en historial.",
+                                        fallbackNotice = "No se pudo insertar; copiado 60 s y guardado en historial.",
                                     )
                                 }
                             }
@@ -435,7 +460,7 @@ class GlobalDictationCoordinator(
                                 pasteOrFallbackLocked(
                                     expectedFingerprint = expectedFingerprint,
                                     text = dictatedText,
-                                    fallbackNotice = "Sin cursor seguro; copiado 15 s y guardado en historial.",
+                                    fallbackNotice = "Sin cursor seguro; copiado 60 s y guardado en historial.",
                                 )
                             }
                         }
@@ -510,7 +535,7 @@ class GlobalDictationCoordinator(
 
     companion object {
         const val NOTICE_AUTO_DISMISS_MS: Long = 3_000L
-        const val CLIPBOARD_CLEAR_DELAY_MS: Long = 15_000L
+        const val CLIPBOARD_CLEAR_DELAY_MS: Long = 60_000L
         const val PASTE_CLIPBOARD_CLEAR_DELAY_MS: Long = 1_200L
     }
 }

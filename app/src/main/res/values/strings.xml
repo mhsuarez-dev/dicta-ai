@@ -6,6 +6,7 @@
     <string name="floating_idle_label">🎙</string>
     <string name="floating_recording_label">⏹ %1$s</string>
     <string name="floating_transcribing_label">⏳ Transcribiendo…</string>
+    <string name="floating_transcribing_progress_label">⏳ %1$d/%2$d…</string>
     <string name="floating_cancel_cd">Cancelar dictado</string>
     <string name="floating_dismiss_zone_cd">Cerrar botón flotante</string>
     <string name="floating_channel_name">Dictado flotante</string>

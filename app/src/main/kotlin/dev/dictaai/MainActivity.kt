@@ -763,7 +763,12 @@ private fun openAppDetailsSettings(context: Context) {
 private fun formatFloatingState(state: FloatingDictationState): String = when (state) {
     FloatingDictationState.Idle -> "Reposo"
     is FloatingDictationState.Recording -> "Grabando (${formatDuration(state.elapsedMs)})"
-    FloatingDictationState.Transcribing -> "Transcribiendo"
+    is FloatingDictationState.Transcribing -> if (state.totalChunks > 1) {
+        val clamped = state.completedChunks.coerceIn(0, state.totalChunks)
+        "Transcribiendo ($clamped/${state.totalChunks})"
+    } else {
+        "Transcribiendo"
+    }
     is FloatingDictationState.Notice -> state.message
 }
 

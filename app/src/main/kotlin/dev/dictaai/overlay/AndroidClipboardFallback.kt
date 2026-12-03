@@ -107,7 +107,7 @@ class ClipboardClearScheduler(
     }
 
     companion object {
-        const val DEFAULT_CLEAR_DELAY_MS: Long = 15_000L
+        const val DEFAULT_CLEAR_DELAY_MS: Long = 60_000L
     }
 }
 

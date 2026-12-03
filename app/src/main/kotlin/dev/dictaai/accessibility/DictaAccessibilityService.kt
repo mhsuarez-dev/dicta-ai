@@ -235,6 +235,7 @@ class DictaAccessibilityService : AccessibilityService() {
                 return false
             }
 
+            runCatching { focused.refresh() }
             return runCatching {
                 focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             }.getOrDefault(false)
