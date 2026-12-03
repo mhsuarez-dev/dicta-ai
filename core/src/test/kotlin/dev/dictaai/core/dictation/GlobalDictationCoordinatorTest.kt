@@ -226,7 +226,7 @@ class GlobalDictationCoordinatorTest {
         assertInstanceOf(FloatingDictationState.Notice::class.java, fallbackState)
         assertTrue(negativeSelFixture.focusPort.insertCalls.isEmpty())
         assertEquals(listOf("Texto dictado"), negativeSelFixture.clipboardPort.copyCalls)
-        assertEquals(listOf(15_000L to "Texto dictado"), negativeSelFixture.clipboardPort.scheduleCalls)
+        assertEquals(listOf(60_000L to "Texto dictado"), negativeSelFixture.clipboardPort.scheduleCalls)
         assertEquals(1, negativeSelFixture.history.listAll().size)
 
         // Caso 2: insertText devuelve false -> fallback portapapeles 15 s
@@ -241,7 +241,7 @@ class GlobalDictationCoordinatorTest {
         assertInstanceOf(FloatingDictationState.Notice::class.java, rejectedState)
         assertEquals(1, rejectedInsertFixture.focusPort.insertCalls.size)
         assertEquals(listOf("Fallback por rechazo"), rejectedInsertFixture.clipboardPort.copyCalls)
-        assertEquals(listOf(15_000L to "Fallback por rechazo"), rejectedInsertFixture.clipboardPort.scheduleCalls)
+        assertEquals(listOf(60_000L to "Fallback por rechazo"), rejectedInsertFixture.clipboardPort.scheduleCalls)
         assertEquals(1, rejectedInsertFixture.history.listAll().size)
     }
 

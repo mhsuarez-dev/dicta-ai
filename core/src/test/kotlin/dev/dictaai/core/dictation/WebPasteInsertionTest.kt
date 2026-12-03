@@ -155,7 +155,7 @@ class WebPasteInsertionTest {
         assertEquals(listOf(chromeFingerprint), bothFailFixture.focusPort.pasteCalls)
         assertEquals(1, bothFailFixture.focusPort.insertCalls.size)
         assertEquals(listOf("Texto fallido"), bothFailFixture.clipboardPort.copyCalls)
-        assertEquals(listOf(15_000L to "Texto fallido"), bothFailFixture.clipboardPort.scheduleCalls)
+        assertEquals(listOf(60_000L to "Texto fallido"), bothFailFixture.clipboardPort.scheduleCalls)
         assertEquals(1, bothFailFixture.history.listAll().size)
         assertEquals("Texto fallido", bothFailFixture.history.listAll().single().finalText)
     }

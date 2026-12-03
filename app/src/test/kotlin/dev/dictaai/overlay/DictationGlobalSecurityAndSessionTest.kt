@@ -150,12 +150,12 @@ class DictationGlobalSecurityAndSessionTest {
         // 1. Primer dictado programa borrado a 15_000 ms; segundo dictado cancela #1 y reprograma #2
         currentClip = "Dictado uno"
         scheduler.onFallbackCopied("Dictado uno")
-        assertEquals(15_000L, scheduledTasks[1]?.first)
+        assertEquals(60_000L, scheduledTasks[1]?.first)
 
         currentClip = "Dictado dos"
         scheduler.onFallbackCopied("Dictado dos")
         assertEquals(listOf(1), cancelledHandles)
-        assertEquals(15_000L, scheduledTasks[2]?.first)
+        assertEquals(60_000L, scheduledTasks[2]?.first)
 
         // Ejecuta tarea #2 con clip coincidente -> limpia
         scheduledTasks[2]!!.second.invoke()
