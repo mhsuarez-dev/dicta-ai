@@ -59,28 +59,30 @@ class FamilySegmentationSpeedTest {
     }
 
     @Test
-    fun `T1 MOONSHINE 45 s con silencios extremos llama transcribeChunk 1 vez recortando extremos y silencio puro devuelve NoSpeechDetected`() {
+    fun `T1 MOONSHINE 45 s se divide en segmentos de hasta 480000 muestras concatenando el texto y silencio puro devuelve NoSpeechDetected`() {
         val sampleRate = 16_000
 
-        // 1. Audio de 45 s de habla con 2 s de silencio inicial y final -> 1 sola llamada recortada
+        // 1. Audio de 45 s de habla con 2 s de silencio inicial y final -> segmentos <= 30 s (480_000 muestras)
         val fixture45 = createFixture(modelId = "moonshine-base-es")
-        fixture45.engine.chunkResponses.add("Texto largo sin cortes de tiempo")
+        fixture45.engine.chunkResponses.addAll(
+            listOf("Primera parte Moonshine", "Segunda parte Moonshine"),
+        )
         val leadingSilence = ShortArray(2 * sampleRate)
         val speech45 = toneSamples(45 * sampleRate, amplitude = 8_000)
         val trailingSilence = ShortArray(2 * sampleRate)
         fixture45.recordPcmSamples(leadingSilence + speech45 + trailingSilence)
 
         val outcome45 = fixture45.controller.transcribePending(SttLanguageMode.SPANISH)
-        assertInstanceOf(TranscriptionOutcome.Completed::class.java, outcome45)
-        assertEquals(1, fixture45.engine.transcribeCalls)
-        assertEquals(1, fixture45.engine.chunkSizes.size)
-        val chunkSize = fixture45.engine.chunkSizes.single()
-        assertTrue(chunkSize >= 44 * sampleRate, "Moonshine recortó habla útil: $chunkSize")
-        val maxAllowedWithMargins = (45 * sampleRate) + 2 * (4_000 + 1_600)
+        val completed = assertInstanceOf(TranscriptionOutcome.Completed::class.java, outcome45)
         assertTrue(
-            chunkSize <= maxAllowedWithMargins,
-            "Moonshine no recortó silencios extremos: $chunkSize > $maxAllowedWithMargins",
+            fixture45.engine.transcribeCalls >= 2,
+            "Moonshine 45 s debe dividirse en al menos 2 segmentos (actual=${fixture45.engine.transcribeCalls})",
         )
+        assertEquals(fixture45.engine.transcribeCalls, fixture45.engine.chunkSizes.size)
+        for (size in fixture45.engine.chunkSizes) {
+            assertTrue(size in 1..480_000, "Segmento Moonshine fuera de rango [1..480_000]: $size")
+        }
+        assertEquals("Primera parte Moonshine Segunda parte Moonshine", completed.text)
 
         // 2. Audio 100% silencioso -> NoSpeechDetected y 0 llamadas al motor
         val fixtureSilent = createFixture(modelId = "moonshine-base-es")

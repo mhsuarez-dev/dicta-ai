@@ -160,4 +160,78 @@ class FloatingUxAndKeepPasteTest {
             (flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0,
         )
     }
+
+    @Test
+    fun `T6 clampIdleOpacity cubre limites NaN e infinitos y ticks de Recording sin cambio no requieren relayout`() {
+        val opacityCases = listOf(
+            0.0f to OverlayAppearancePolicy.MIN_IDLE_OPACITY,
+            -1.0f to OverlayAppearancePolicy.MIN_IDLE_OPACITY,
+            0.149f to OverlayAppearancePolicy.MIN_IDLE_OPACITY,
+            0.15f to 0.15f,
+            0.70f to 0.70f,
+            1.0f to 1.0f,
+            1.5f to OverlayAppearancePolicy.MAX_IDLE_OPACITY,
+            Float.NaN to OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY,
+            Float.POSITIVE_INFINITY to OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY,
+            Float.NEGATIVE_INFINITY to OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY,
+        )
+        for ((input, expected) in opacityCases) {
+            assertEquals(
+                "clampIdleOpacity($input) devolvió valor inesperado",
+                expected,
+                OverlayAppearancePolicy.clampIdleOpacity(input),
+                0.0001f,
+            )
+        }
+
+        // Cambio de fase Idle -> Recording sí requiere re-layout
+        assertTrue(
+            OverlayTranscribingPolicy.shouldRelayoutRecordingTick(
+                prevState = dev.dictaai.core.dictation.FloatingDictationState.Idle,
+                nextState = dev.dictaai.core.dictation.FloatingDictationState.Recording(
+                    elapsedMs = 0L,
+                    warningFiveMin = false,
+                ),
+            ),
+        )
+        // Ticks consecutivos de Recording sin cambio de warningFiveMin NO requieren re-layout
+        assertFalse(
+            OverlayTranscribingPolicy.shouldRelayoutRecordingTick(
+                prevState = dev.dictaai.core.dictation.FloatingDictationState.Recording(
+                    elapsedMs = 1_000L,
+                    warningFiveMin = false,
+                ),
+                nextState = dev.dictaai.core.dictation.FloatingDictationState.Recording(
+                    elapsedMs = 1_100L,
+                    warningFiveMin = false,
+                ),
+            ),
+        )
+        // Al cruzar a warningFiveMin=true sí requiere re-layout para actualizar color de píldora
+        assertTrue(
+            OverlayTranscribingPolicy.shouldRelayoutRecordingTick(
+                prevState = dev.dictaai.core.dictation.FloatingDictationState.Recording(
+                    elapsedMs = 269_900L,
+                    warningFiveMin = false,
+                ),
+                nextState = dev.dictaai.core.dictation.FloatingDictationState.Recording(
+                    elapsedMs = 270_000L,
+                    warningFiveMin = true,
+                ),
+            ),
+        )
+        // Ticks consecutivos ya dentro de warningFiveMin=true NO requieren re-layout
+        assertFalse(
+            OverlayTranscribingPolicy.shouldRelayoutRecordingTick(
+                prevState = dev.dictaai.core.dictation.FloatingDictationState.Recording(
+                    elapsedMs = 270_000L,
+                    warningFiveMin = true,
+                ),
+                nextState = dev.dictaai.core.dictation.FloatingDictationState.Recording(
+                    elapsedMs = 270_100L,
+                    warningFiveMin = true,
+                ),
+            ),
+        )
+    }
 }
