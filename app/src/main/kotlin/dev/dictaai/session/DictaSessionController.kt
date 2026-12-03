@@ -35,6 +35,7 @@ import dev.dictaai.core.stt.TranscriptionError
 import dev.dictaai.core.stt.TranscriptionOutcome
 import dev.dictaai.history.FileDictationHistoryRepository
 import dev.dictaai.overlay.AndroidClipboardFallback
+import dev.dictaai.overlay.OverlayAppearancePolicy
 import dev.dictaai.stt.FileSttModelStorage
 import dev.dictaai.stt.HttpsSttDownloader
 import dev.dictaai.stt.SafeTarBz2Extractor
@@ -86,10 +87,14 @@ data class DictaMainUiState(
     val totalChunks: Int = 0,
     val historyEntries: List<DictationEntry> = emptyList(),
     val floatingState: FloatingDictationState = FloatingDictationState.Idle,
+    val floatingIdleOpacity: Float = OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY,
     val globalPermissions: GlobalPermissionStatus = GlobalPermissionStatus(),
 )
 
 object DictaSessionController {
+    private const val OVERLAY_PREFS_NAME = "dicta_overlay_prefs"
+    private const val KEY_FLOATING_IDLE_OPACITY = "floating_idle_opacity"
+
     private val initLock = Any()
     private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val transcriptionExecutor = Executors.newSingleThreadExecutor()
@@ -100,6 +105,9 @@ object DictaSessionController {
 
     @Volatile
     private var initialized = false
+
+    @Volatile
+    private var idleOpacityOverridden = false
 
     @Volatile
     private var appContext: Context? = null
@@ -239,6 +247,20 @@ object DictaSessionController {
             initialized = true
 
             controlExecutor.execute {
+                if (!idleOpacityOverridden) {
+                    val prefs = resolvedAppContext.getSharedPreferences(
+                        OVERLAY_PREFS_NAME,
+                        Context.MODE_PRIVATE,
+                    )
+                    val storedOpacity = prefs.getFloat(
+                        KEY_FLOATING_IDLE_OPACITY,
+                        OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY,
+                    )
+                    val clampedOpacity = OverlayAppearancePolicy.clampIdleOpacity(storedOpacity)
+                    if (!idleOpacityOverridden) {
+                        _uiState.update { it.copy(floatingIdleOpacity = clampedOpacity) }
+                    }
+                }
                 val refreshedSnapshot = createdCatalog.refreshIntegrity()
                 _catalogUiState.update { it.copy(snapshot = refreshedSnapshot) }
                 refreshPermissionState(resolvedAppContext)
@@ -332,6 +354,19 @@ object DictaSessionController {
             } else {
                 globalCoordinator.onDismissNotice()
             }
+        }
+    }
+
+    fun setFloatingIdleOpacity(opacity: Float) {
+        val clamped = OverlayAppearancePolicy.clampIdleOpacity(opacity)
+        idleOpacityOverridden = true
+        _uiState.update { it.copy(floatingIdleOpacity = clamped) }
+        val context = appContext ?: return
+        controlExecutor.execute {
+            context.getSharedPreferences(OVERLAY_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putFloat(KEY_FLOATING_IDLE_OPACITY, clamped)
+                .apply()
         }
     }
 

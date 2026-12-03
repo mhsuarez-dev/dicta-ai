@@ -42,6 +42,7 @@ import dev.dictaai.core.dictation.FloatingDictationState
 import dev.dictaai.session.DictaSessionController
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,6 +56,57 @@ object OverlayWindowConfig {
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
 }
 
+object OverlayAppearancePolicy {
+    const val MIN_IDLE_OPACITY: Float = 0.15f
+    const val DEFAULT_IDLE_OPACITY: Float = 0.30f
+    const val MAX_IDLE_OPACITY: Float = 1.0f
+
+    fun clampIdleOpacity(value: Float): Float =
+        if (value.isNaN() || value.isInfinite()) {
+            DEFAULT_IDLE_OPACITY
+        } else {
+            value.coerceIn(MIN_IDLE_OPACITY, MAX_IDLE_OPACITY)
+        }
+
+    fun effectiveAlpha(
+        isIdle: Boolean,
+        isDragging: Boolean,
+        configuredIdleOpacity: Float,
+    ): Float = if (isIdle && !isDragging) {
+        clampIdleOpacity(configuredIdleOpacity)
+    } else {
+        MAX_IDLE_OPACITY
+    }
+}
+
+object DismissZoneGeometry {
+    fun buildDismissZoneFlags(): Int =
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+
+    fun isInsideDismissZone(
+        buttonCenterX: Float,
+        buttonCenterY: Float,
+        zoneCenterX: Float,
+        zoneCenterY: Float,
+        radiusPx: Float,
+    ): Boolean {
+        if (radiusPx < 0f ||
+            buttonCenterX.isNaN() ||
+            buttonCenterY.isNaN() ||
+            zoneCenterX.isNaN() ||
+            zoneCenterY.isNaN() ||
+            radiusPx.isNaN()
+        ) {
+            return false
+        }
+        val dx = buttonCenterX - zoneCenterX
+        val dy = buttonCenterY - zoneCenterY
+        return hypot(dx, dy) <= radiusPx
+    }
+}
+
 class FloatingDictationService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -65,10 +117,15 @@ class FloatingDictationService : Service() {
     private var primaryLabel: TextView? = null
     private var cancelButton: TextView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    private var dismissView: TextView? = null
+    private var dismissLayoutParams: WindowManager.LayoutParams? = null
     private var stateJob: Job? = null
 
     private var recordingStartedAtMs: Long = 0L
     private var lastObservedState: FloatingDictationState? = null
+    private var currentIdleOpacity: Float = OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY
+    private var isDragging: Boolean = false
+    private var isDismissHighlighted: Boolean = false
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -121,6 +178,9 @@ class FloatingDictationService : Service() {
             return START_NOT_STICKY
         }
 
+        currentIdleOpacity = OverlayAppearancePolicy.clampIdleOpacity(
+            DictaSessionController.uiState.value.floatingIdleOpacity,
+        )
         if (overlayView == null) {
             attachOverlayView()
         }
@@ -129,6 +189,7 @@ class FloatingDictationService : Service() {
         if (stateJob == null) {
             stateJob = serviceScope.launch {
                 DictaSessionController.uiState.collect { uiState ->
+                    currentIdleOpacity = OverlayAppearancePolicy.clampIdleOpacity(uiState.floatingIdleOpacity)
                     renderFloatingState(uiState.floatingState)
                 }
             }
@@ -146,6 +207,8 @@ class FloatingDictationService : Service() {
         stateJob?.cancel()
         stateJob = null
         serviceScope.cancel()
+        isDragging = false
+        hideDismissZone()
         removeOverlayView()
         DictaSessionController.setFloatingServiceRunning(false)
         super.onDestroy()
@@ -155,20 +218,25 @@ class FloatingDictationService : Service() {
     private fun attachOverlayView() {
         val wm = windowManager ?: return
         val density = resources.displayMetrics.density
-        val padH = (14 * density).toInt()
-        val padV = (10 * density).toInt()
+        val idleSizePx = (IDLE_CIRCLE_DP * density).toInt()
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(padH, padV, padH, padV)
-            background = buildPillDrawable(COLOR_IDLE)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 0)
+            background = buildIdleCircleDrawable()
             elevation = 8 * density
+            alpha = OverlayAppearancePolicy.effectiveAlpha(
+                isIdle = true,
+                isDragging = false,
+                configuredIdleOpacity = currentIdleOpacity,
+            )
         }
 
         val primary = TextView(this).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            gravity = Gravity.CENTER
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             maxWidth = (220 * density).toInt()
@@ -192,8 +260,8 @@ class FloatingDictationService : Service() {
 
         val safeBounds = computeSafeBounds()
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            idleSizePx,
+            idleSizePx,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             OverlayWindowConfig.buildLayoutFlags(),
             PixelFormat.TRANSLUCENT,
@@ -208,7 +276,6 @@ class FloatingDictationService : Service() {
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
-        var dragging = false
 
         val dragOrTapListener = View.OnTouchListener { _, event ->
             when (event.actionMasked) {
@@ -217,29 +284,62 @@ class FloatingDictationService : Service() {
                     initialY = params.y
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
-                    dragging = false
+                    isDragging = false
                     true
                 }
 
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - initialTouchX).toInt()
                     val dy = (event.rawY - initialTouchY).toInt()
-                    if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
-                        dragging = true
+                    if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        isDragging = true
+                        container.alpha = OverlayAppearancePolicy.effectiveAlpha(
+                            isIdle = lastObservedState is FloatingDictationState.Idle,
+                            isDragging = true,
+                            configuredIdleOpacity = currentIdleOpacity,
+                        )
+                        showDismissZone()
                     }
-                    if (dragging) {
+                    if (isDragging) {
                         params.x = initialX + dx
                         params.y = initialY + dy
                         clampParamsToSafeBounds(params, container)
                         runCatching { wm.updateViewLayout(container, params) }
+                        updateDismissZoneForButtonPosition(params, container)
                     }
                     true
                 }
 
                 MotionEvent.ACTION_UP -> {
-                    if (!dragging) {
+                    if (isDragging) {
+                        val droppedInDismissZone = isButtonInsideDismissZone(params, container)
+                        isDragging = false
+                        hideDismissZone()
+                        if (droppedInDismissZone) {
+                            stopSelf()
+                        } else {
+                            clampParamsToSafeBounds(params, container)
+                            runCatching { wm.updateViewLayout(container, params) }
+                            container.alpha = OverlayAppearancePolicy.effectiveAlpha(
+                                isIdle = lastObservedState is FloatingDictationState.Idle,
+                                isDragging = false,
+                                configuredIdleOpacity = currentIdleOpacity,
+                            )
+                        }
+                    } else {
                         DictaSessionController.onGlobalPrimaryTap()
                     }
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    isDragging = false
+                    hideDismissZone()
+                    container.alpha = OverlayAppearancePolicy.effectiveAlpha(
+                        isIdle = lastObservedState is FloatingDictationState.Idle,
+                        isDragging = false,
+                        configuredIdleOpacity = currentIdleOpacity,
+                    )
                     true
                 }
 
@@ -268,7 +368,119 @@ class FloatingDictationService : Service() {
         }
     }
 
+    private fun showDismissZone() {
+        val wm = windowManager ?: return
+        if (dismissView != null) return
+
+        val density = resources.displayMetrics.density
+        val zoneSize = (DISMISS_ZONE_DP * density).toInt()
+        val dismissParams = WindowManager.LayoutParams(
+            zoneSize,
+            zoneSize,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            DismissZoneGeometry.buildDismissZoneFlags(),
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+        }
+        positionDismissParams(dismissParams, zoneSize)
+
+        val view = TextView(this).apply {
+            text = "✕"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            background = buildDismissZoneDrawable(highlighted = false)
+            elevation = 10 * density
+            contentDescription = getString(R.string.floating_dismiss_zone_cd)
+        }
+
+        val added = runCatching {
+            wm.addView(view, dismissParams)
+            true
+        }.getOrDefault(false)
+
+        if (added) {
+            dismissView = view
+            dismissLayoutParams = dismissParams
+            isDismissHighlighted = false
+        }
+    }
+
+    private fun hideDismissZone() {
+        val wm = windowManager
+        val view = dismissView
+        dismissView = null
+        dismissLayoutParams = null
+        isDismissHighlighted = false
+        if (wm != null && view != null) {
+            runCatching { wm.removeViewImmediate(view) }
+        }
+    }
+
+    private fun positionDismissParams(
+        dismissParams: WindowManager.LayoutParams,
+        zoneSize: Int,
+    ) {
+        val density = resources.displayMetrics.density
+        val safeBounds = computeSafeBounds()
+        dismissParams.x = (safeBounds.left + safeBounds.right - zoneSize) / 2
+        dismissParams.y = (safeBounds.bottom - zoneSize - (20 * density).toInt())
+            .coerceAtLeast(safeBounds.top)
+    }
+
+    private fun isButtonInsideDismissZone(
+        buttonParams: WindowManager.LayoutParams,
+        buttonView: View,
+    ): Boolean {
+        val dParams = dismissLayoutParams ?: return false
+        val density = resources.displayMetrics.density
+        val fallbackSize = (IDLE_CIRCLE_DP * density).toInt()
+        val btnWidth = buttonView.width.takeIf { it > 0 }
+            ?: buttonParams.width.takeIf { it > 0 }
+            ?: fallbackSize
+        val btnHeight = buttonView.height.takeIf { it > 0 }
+            ?: buttonParams.height.takeIf { it > 0 }
+            ?: fallbackSize
+        val buttonCenterX = buttonParams.x + btnWidth / 2f
+        val buttonCenterY = buttonParams.y + btnHeight / 2f
+
+        val zoneSize = dParams.width.takeIf { it > 0 } ?: (DISMISS_ZONE_DP * density).toInt()
+        val zoneCenterX = dParams.x + zoneSize / 2f
+        val zoneCenterY = dParams.y + zoneSize / 2f
+        val radiusPx = zoneSize * 0.9f
+
+        return DismissZoneGeometry.isInsideDismissZone(
+            buttonCenterX = buttonCenterX,
+            buttonCenterY = buttonCenterY,
+            zoneCenterX = zoneCenterX,
+            zoneCenterY = zoneCenterY,
+            radiusPx = radiusPx,
+        )
+    }
+
+    private fun updateDismissZoneForButtonPosition(
+        buttonParams: WindowManager.LayoutParams,
+        buttonView: View,
+    ) {
+        if (dismissView == null) return
+        val inside = isButtonInsideDismissZone(buttonParams, buttonView)
+        updateDismissZoneHighlight(inside)
+    }
+
+    private fun updateDismissZoneHighlight(highlighted: Boolean) {
+        if (isDismissHighlighted == highlighted) return
+        isDismissHighlighted = highlighted
+        val view = dismissView ?: return
+        view.background = buildDismissZoneDrawable(highlighted)
+        val scale = if (highlighted) 1.18f else 1.0f
+        view.scaleX = scale
+        view.scaleY = scale
+    }
+
     private fun removeOverlayView() {
+        hideDismissZone()
+        isDragging = false
         val wm = windowManager
         val view = overlayView
         overlayView = null
@@ -287,13 +499,29 @@ class FloatingDictationService : Service() {
         val container = overlayView ?: return
         val label = primaryLabel ?: return
         val cancelBtn = cancelButton ?: return
+        val params = layoutParams ?: return
+        val density = resources.displayMetrics.density
+        val padH = (14 * density).toInt()
+        val padV = (10 * density).toInt()
 
         when (state) {
             FloatingDictationState.Idle -> {
                 mainHandler.removeCallbacks(tickRunnable)
-                container.background = buildPillDrawable(COLOR_IDLE)
+                val idleSizePx = (IDLE_CIRCLE_DP * density).toInt()
+                params.width = idleSizePx
+                params.height = idleSizePx
+                container.gravity = Gravity.CENTER
+                container.setPadding(0, 0, 0, 0)
+                container.background = buildIdleCircleDrawable()
+                label.gravity = Gravity.CENTER
+                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
                 label.text = getString(R.string.floating_idle_label)
                 cancelBtn.visibility = View.GONE
+                container.alpha = OverlayAppearancePolicy.effectiveAlpha(
+                    isIdle = true,
+                    isDragging = isDragging,
+                    configuredIdleOpacity = currentIdleOpacity,
+                )
             }
 
             is FloatingDictationState.Recording -> {
@@ -302,30 +530,65 @@ class FloatingDictationService : Service() {
                     mainHandler.removeCallbacks(tickRunnable)
                     mainHandler.postDelayed(tickRunnable, TICK_INTERVAL_MS)
                 }
+                params.width = WindowManager.LayoutParams.WRAP_CONTENT
+                params.height = WindowManager.LayoutParams.WRAP_CONTENT
+                container.gravity = Gravity.CENTER_VERTICAL
+                container.setPadding(padH, padV, padH, padV)
                 val bgColor = if (state.warningFiveMin) COLOR_WARNING else COLOR_RECORDING
                 container.background = buildPillDrawable(bgColor)
+                label.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 label.text = getString(
                     R.string.floating_recording_label,
                     formatElapsed(state.elapsedMs),
                 )
                 cancelBtn.visibility = View.VISIBLE
+                container.alpha = OverlayAppearancePolicy.effectiveAlpha(
+                    isIdle = false,
+                    isDragging = isDragging,
+                    configuredIdleOpacity = currentIdleOpacity,
+                )
             }
 
             FloatingDictationState.Transcribing -> {
                 mainHandler.removeCallbacks(tickRunnable)
+                params.width = WindowManager.LayoutParams.WRAP_CONTENT
+                params.height = WindowManager.LayoutParams.WRAP_CONTENT
+                container.gravity = Gravity.CENTER_VERTICAL
+                container.setPadding(padH, padV, padH, padV)
                 container.background = buildPillDrawable(COLOR_TRANSCRIBING)
+                label.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 label.text = getString(R.string.floating_transcribing_label)
                 cancelBtn.visibility = View.GONE
+                container.alpha = OverlayAppearancePolicy.effectiveAlpha(
+                    isIdle = false,
+                    isDragging = isDragging,
+                    configuredIdleOpacity = currentIdleOpacity,
+                )
             }
 
             is FloatingDictationState.Notice -> {
                 mainHandler.removeCallbacks(tickRunnable)
+                params.width = WindowManager.LayoutParams.WRAP_CONTENT
+                params.height = WindowManager.LayoutParams.WRAP_CONTENT
+                container.gravity = Gravity.CENTER_VERTICAL
+                container.setPadding(padH, padV, padH, padV)
                 val bgColor = if (state.isError) COLOR_ERROR else COLOR_NOTICE
                 container.background = buildPillDrawable(bgColor)
+                label.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 label.text = state.message
                 cancelBtn.visibility = View.GONE
+                container.alpha = OverlayAppearancePolicy.effectiveAlpha(
+                    isIdle = false,
+                    isDragging = isDragging,
+                    configuredIdleOpacity = currentIdleOpacity,
+                )
             }
         }
+        clampParamsToSafeBounds(params, container)
+        runCatching { windowManager?.updateViewLayout(container, params) }
         container.post { clampAndUpdateOverlayPosition() }
     }
 
@@ -335,6 +598,15 @@ class FloatingDictationService : Service() {
         val params = layoutParams ?: return
         clampParamsToSafeBounds(params, view)
         runCatching { wm.updateViewLayout(view, params) }
+
+        val dView = dismissView
+        val dParams = dismissLayoutParams
+        if (dView != null && dParams != null) {
+            val zoneSize = dParams.width.takeIf { it > 0 }
+                ?: (DISMISS_ZONE_DP * resources.displayMetrics.density).toInt()
+            positionDismissParams(dParams, zoneSize)
+            runCatching { wm.updateViewLayout(dView, dParams) }
+        }
     }
 
     private fun clampParamsToSafeBounds(
@@ -342,8 +614,8 @@ class FloatingDictationService : Service() {
         view: View,
     ) {
         val safeBounds = computeSafeBounds()
-        val width = view.width.takeIf { it > 0 } ?: 160
-        val height = view.height.takeIf { it > 0 } ?: 64
+        val width = if (params.width > 0) params.width else view.width.takeIf { it > 0 } ?: 160
+        val height = if (params.height > 0) params.height else view.height.takeIf { it > 0 } ?: 64
         val minX = safeBounds.left
         val maxX = (safeBounds.right - width).coerceAtLeast(minX)
         val minY = safeBounds.top
@@ -378,6 +650,27 @@ class FloatingDictationService : Service() {
             dm.widthPixels,
             (dm.heightPixels - marginBottom).coerceAtLeast(marginTop + 1),
         )
+    }
+
+    private fun buildIdleCircleDrawable(): GradientDrawable {
+        val density = resources.displayMetrics.density
+        return GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(COLOR_IDLE)
+            setStroke((1.5f * density).toInt().coerceAtLeast(1), COLOR_IDLE_BORDER)
+        }
+    }
+
+    private fun buildDismissZoneDrawable(highlighted: Boolean): GradientDrawable {
+        val density = resources.displayMetrics.density
+        return GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(if (highlighted) COLOR_DISMISS_ACTIVE else COLOR_DISMISS_IDLE)
+            setStroke(
+                (2f * density).toInt().coerceAtLeast(1),
+                if (highlighted) Color.WHITE else COLOR_DISMISS_BORDER,
+            )
+        }
     }
 
     private fun buildPillDrawable(color: Int): GradientDrawable {
@@ -446,8 +739,14 @@ class FloatingDictationService : Service() {
         private const val CHANNEL_ID = "dicta_floating_channel"
         private const val NOTIFICATION_ID = 3001
         private const val TICK_INTERVAL_MS = 100L
+        private const val IDLE_CIRCLE_DP = 50f
+        private const val DISMISS_ZONE_DP = 56f
 
         private const val COLOR_IDLE = 0xE61F2937.toInt()
+        private const val COLOR_IDLE_BORDER = 0x66FFFFFF
+        private const val COLOR_DISMISS_IDLE = 0xCC1F2937.toInt()
+        private const val COLOR_DISMISS_BORDER = 0x99FFFFFF.toInt()
+        private const val COLOR_DISMISS_ACTIVE = 0xFFDC2626.toInt()
         private const val COLOR_RECORDING = 0xE6DC2626.toInt()
         private const val COLOR_WARNING = 0xE6D97706.toInt()
         private const val COLOR_TRANSCRIBING = 0xE62563EB.toInt()

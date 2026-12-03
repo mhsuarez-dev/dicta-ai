@@ -17,6 +17,7 @@ data class RawNodeInfo(
     val selectionStart: Int,
     val selectionEnd: Int,
     val isShowingHintText: Boolean,
+    val supportsPasteAction: Boolean = false,
 )
 
 object NodeFieldInspector {
@@ -108,7 +109,7 @@ object NodeFieldInspector {
             selectionStart = if (exposeText) raw.selectionStart else -1,
             selectionEnd = if (exposeText) raw.selectionEnd else -1,
             isShowingHintText = if (exposeText) raw.isShowingHintText else false,
-            preferPasteInsertion = webEnv,
+            preferPasteInsertion = !sensitive && (webEnv || raw.supportsPasteAction),
         )
     }
 }

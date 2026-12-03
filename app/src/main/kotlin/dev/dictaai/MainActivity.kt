@@ -31,6 +31,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +55,7 @@ import dev.dictaai.core.stt.SttCatalogSnapshot
 import dev.dictaai.core.stt.SttLanguageMode
 import dev.dictaai.core.stt.SttModelCatalogItem
 import dev.dictaai.overlay.FloatingDictationService
+import dev.dictaai.overlay.OverlayAppearancePolicy
 import dev.dictaai.session.DictaSessionController
 import dev.dictaai.session.FloatingSessionPolicy
 import dev.dictaai.session.GlobalPermissionStatus
@@ -62,6 +64,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -83,6 +86,7 @@ class MainActivity : ComponentActivity() {
                     totalChunks = uiState.totalChunks,
                     historyEntries = uiState.historyEntries,
                     floatingState = uiState.floatingState,
+                    floatingIdleOpacity = uiState.floatingIdleOpacity,
                     globalPermissions = uiState.globalPermissions,
                     catalogSnapshot = catalogUiState.snapshot,
                     catalogMessage = catalogUiState.catalogMessage,
@@ -96,6 +100,9 @@ class MainActivity : ComponentActivity() {
                         } else {
                             FloatingDictationService.stop(applicationContext)
                         }
+                    },
+                    onIdleOpacityChanged = { opacity ->
+                        DictaSessionController.setFloatingIdleOpacity(opacity)
                     },
                     onStartRequested = { hasPermission ->
                         DictaSessionController.startCapture(hasPermission)
@@ -204,12 +211,14 @@ fun DictaHomeScreen(
     totalChunks: Int = 0,
     historyEntries: List<DictationEntry> = emptyList(),
     floatingState: FloatingDictationState = FloatingDictationState.Idle,
+    floatingIdleOpacity: Float = OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY,
     globalPermissions: GlobalPermissionStatus = GlobalPermissionStatus(),
     catalogSnapshot: SttCatalogSnapshot = SttCatalogSnapshot(emptyList(), null),
     catalogMessage: String? = null,
     pendingMeteredModelId: String? = null,
     onRefreshPermissions: () -> Unit = {},
     onToggleFloatingService: (Boolean) -> Unit = {},
+    onIdleOpacityChanged: (Float) -> Unit = {},
     onStartRequested: (Boolean) -> Unit = {},
     onStop: () -> Unit = {},
     onCancel: () -> Unit = {},
@@ -354,6 +363,8 @@ fun DictaHomeScreen(
                 FloatingDictationCard(
                     permissions = globalPermissions,
                     floatingState = floatingState,
+                    floatingIdleOpacity = floatingIdleOpacity,
+                    onIdleOpacityChanged = onIdleOpacityChanged,
                     onRequestMic = {
                         floatingMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     },
@@ -565,6 +576,8 @@ fun DictaHomeScreen(
 private fun FloatingDictationCard(
     permissions: GlobalPermissionStatus,
     floatingState: FloatingDictationState,
+    floatingIdleOpacity: Float,
+    onIdleOpacityChanged: (Float) -> Unit,
     onRequestMic: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilityDisclosure: () -> Unit,
@@ -573,6 +586,7 @@ private fun FloatingDictationCard(
     onRequestNotifications: () -> Unit,
     onToggleService: (Boolean) -> Unit,
 ) {
+    val clampedIdleOpacity = OverlayAppearancePolicy.clampIdleOpacity(floatingIdleOpacity)
     Surface(
         modifier = Modifier.fillMaxWidth(),
         tonalElevation = 2.dp,
@@ -652,6 +666,19 @@ private fun FloatingDictationCard(
                     text = diagSummary,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Opacidad en reposo: ${(clampedIdleOpacity * 100f).roundToInt()}%",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Slider(
+                    value = clampedIdleOpacity,
+                    onValueChange = onIdleOpacityChanged,
+                    valueRange = OverlayAppearancePolicy.MIN_IDLE_OPACITY..OverlayAppearancePolicy.MAX_IDLE_OPACITY,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
 

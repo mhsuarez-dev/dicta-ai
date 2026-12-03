@@ -256,6 +256,9 @@ class DictaAccessibilityService : AccessibilityService() {
         } else {
             false
         }
+        val supportsPaste = runCatching {
+            node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_PASTE }
+        }.getOrDefault(false)
 
         return RawNodeInfo(
             isEditable = isEditable,
@@ -270,6 +273,7 @@ class DictaAccessibilityService : AccessibilityService() {
             selectionStart = if (exposeText) node.textSelectionStart else -1,
             selectionEnd = if (exposeText) node.textSelectionEnd else -1,
             isShowingHintText = isHint,
+            supportsPasteAction = supportsPaste,
         )
     }
 
