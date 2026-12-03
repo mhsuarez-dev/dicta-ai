@@ -11,6 +11,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import androidx.core.content.ContextCompat
 import dev.dictaai.core.audio.AudioRecorderPort
+import dev.dictaai.core.audio.EndOfSpeechDetector
 import dev.dictaai.core.audio.EphemeralAudioHandle
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -20,6 +21,8 @@ class AndroidAudioRecorder(
     private val context: Context,
     private val onAudioFocusLost: () -> Unit,
     private val onError: (Throwable) -> Unit = {},
+    private val silenceTimeoutMsProvider: () -> Long = { 0L },
+    private val onSilenceDetected: () -> Unit = {},
 ) : AudioRecorderPort {
 
     private class RecordingSession(
@@ -112,10 +115,20 @@ class AndroidAudioRecorder(
             throw t
         }
 
+        val timeoutMs = silenceTimeoutMsProvider().coerceAtLeast(0L)
+        val endOfSpeechDetector = if (timeoutMs > 0L) {
+            EndOfSpeechDetector(
+                sampleRateHz = handle.format.sampleRateHz,
+                silenceTimeoutMs = timeoutMs,
+            )
+        } else {
+            null
+        }
         val session = RecordingSession(record)
         activeSession = session
         val thread = Thread({
             val buffer = ByteArray(bufferSize)
+            var silenceNotified = false
             var pendingError: Throwable? = null
             try {
                 FileOutputStream(handle.absolutePath).use { output ->
@@ -123,6 +136,13 @@ class AndroidAudioRecorder(
                         val read = record.read(buffer, 0, buffer.size)
                         if (read > 0) {
                             output.write(buffer, 0, read)
+                            if (!silenceNotified &&
+                                endOfSpeechDetector != null &&
+                                endOfSpeechDetector.onPcm16Chunk(buffer, read)
+                            ) {
+                                silenceNotified = true
+                                runCatching { onSilenceDetected() }
+                            }
                         } else if (read < 0 && session.recording.get()) {
                             throw IllegalStateException("Error AudioRecord.read: $read")
                         }

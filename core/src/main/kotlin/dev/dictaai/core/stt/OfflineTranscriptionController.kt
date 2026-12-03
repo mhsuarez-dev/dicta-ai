@@ -165,6 +165,7 @@ class OfflineTranscriptionController(
                         AudioPauseSegmenter.readSegments(
                             pcmPath = handle.absolutePath,
                             maxSamples = maxSamples,
+                            allowSplitting = spec.family == SttEngineFamily.WHISPER,
                             onSegment = handleChunk,
                         )
                     } else {

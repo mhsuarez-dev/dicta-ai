@@ -11,9 +11,9 @@ import kotlin.math.sqrt
 object AudioPauseSegmenter {
     const val SAMPLE_RATE_HZ = 16_000
     const val FRAME_SAMPLES = 800
-    const val TARGET_SEGMENT_SAMPLES = 240_000
-    const val SEARCH_MIN_SAMPLES = 160_000
-    const val HARD_MAX_SAMPLES = 320_000
+    const val TARGET_SEGMENT_SAMPLES = 448_000
+    const val SEARCH_MIN_SAMPLES = 352_000
+    const val HARD_MAX_SAMPLES = 480_000
     const val SILENCE_MARGIN_SAMPLES = 4_000
     const val SILENCE_RMS_THRESHOLD = 0.008f
     const val MIN_SEGMENTABLE_CHUNK_SAMPLES = 16_000
@@ -25,6 +25,7 @@ object AudioPauseSegmenter {
     fun readSegments(
         pcmPath: String,
         maxSamples: Int = Pcm16ChunkReader.DEFAULT_MAX_SAMPLES,
+        allowSplitting: Boolean = true,
         onSegment: (segmentIndex: Int, totalSegments: Int, samples: FloatArray) -> Boolean,
     ): Int {
         require(maxSamples >= 0) { "maxSamples debe ser >= 0" }
@@ -42,7 +43,11 @@ object AudioPauseSegmenter {
 
         val totalSamples = totalSamplesLong.toInt()
         val frameRms = computeFrameRms(file, totalSamples)
-        val segments = planSegments(frameRms, totalSamples)
+        val segments = planSegments(
+            frameRms = frameRms,
+            totalSamples = totalSamples,
+            allowSplitting = allowSplitting,
+        )
         if (segments.isEmpty()) {
             return 0
         }
@@ -84,12 +89,32 @@ object AudioPauseSegmenter {
     fun planSegments(
         frameRms: FloatArray,
         totalSamples: Int,
+        allowSplitting: Boolean = true,
     ): List<IntRange> {
         if (totalSamples <= 0 || frameRms.isEmpty()) {
             return emptyList()
         }
 
         val nFrames = frameRms.size
+        if (!allowSplitting) {
+            var firstSpeech = -1
+            var lastSpeech = -1
+            for (f in 0 until nFrames) {
+                if (frameRms[f] >= SILENCE_RMS_THRESHOLD) {
+                    if (firstSpeech == -1) firstSpeech = f
+                    lastSpeech = f
+                }
+            }
+            if (firstSpeech == -1) {
+                return emptyList()
+            }
+            val marginStartFrame = (firstSpeech - SILENCE_MARGIN_FRAMES).coerceAtLeast(0)
+            val marginEndFrame = (lastSpeech + 1 + SILENCE_MARGIN_FRAMES).coerceAtMost(nFrames)
+            val startSample = (marginStartFrame * FRAME_SAMPLES).coerceIn(0, totalSamples)
+            val endSample = (marginEndFrame * FRAME_SAMPLES).coerceIn(0, totalSamples)
+            return if (startSample < endSample) listOf(startSample until endSample) else emptyList()
+        }
+
         val speechRegions = mutableListOf<Pair<Int, Int>>()
         var f = 0
         while (f < nFrames) {

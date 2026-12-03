@@ -58,7 +58,7 @@ object OverlayWindowConfig {
 
 object OverlayAppearancePolicy {
     const val MIN_IDLE_OPACITY: Float = 0.15f
-    const val DEFAULT_IDLE_OPACITY: Float = 0.30f
+    const val DEFAULT_IDLE_OPACITY: Float = 0.40f
     const val MAX_IDLE_OPACITY: Float = 1.0f
 
     fun clampIdleOpacity(value: Float): Float =
@@ -108,18 +108,58 @@ object DismissZoneGeometry {
 }
 
 object OverlayTranscribingPolicy {
+    const val STEP_INTERVAL_MS: Long = 1_200L
+
     fun shouldDispatchPrimaryTap(state: FloatingDictationState): Boolean =
         state !is FloatingDictationState.Transcribing
 
-    fun formatTranscribingLabel(
-        completedChunks: Int,
-        totalChunks: Int,
-        baseLabel: String,
-        progressFormatter: (completed: Int, total: Int) -> String,
+    fun dynamicLabel(
+        stepIndex: Int,
+        labels: List<String>,
     ): String {
-        if (totalChunks <= 1) return baseLabel
-        val clampedCompleted = completedChunks.coerceIn(0, totalChunks)
-        return progressFormatter(clampedCompleted, totalChunks)
+        if (labels.isEmpty()) return ""
+        val safeIndex = ((stepIndex % labels.size) + labels.size) % labels.size
+        return labels[safeIndex]
+    }
+}
+
+enum class CancelTapOutcome {
+    ARMED,
+    IGNORED_DEBOUNCE,
+    CONFIRMED,
+}
+
+class CancelConfirmationPolicy(
+    private val minConfirmDelayMs: Long = MIN_CONFIRM_DELAY_MS,
+    private val confirmWindowMs: Long = CONFIRM_WINDOW_MS,
+) {
+    private var armedAtMs: Long? = null
+
+    fun onCancelTap(nowMs: Long): CancelTapOutcome {
+        val armedAt = armedAtMs
+        if (armedAt == null) {
+            armedAtMs = nowMs
+            return CancelTapOutcome.ARMED
+        }
+        val elapsed = nowMs - armedAt
+        if (elapsed < 0L || elapsed > confirmWindowMs) {
+            armedAtMs = nowMs
+            return CancelTapOutcome.ARMED
+        }
+        if (elapsed < minConfirmDelayMs) {
+            return CancelTapOutcome.IGNORED_DEBOUNCE
+        }
+        armedAtMs = null
+        return CancelTapOutcome.CONFIRMED
+    }
+
+    fun reset() {
+        armedAtMs = null
+    }
+
+    companion object {
+        const val MIN_CONFIRM_DELAY_MS: Long = 300L
+        const val CONFIRM_WINDOW_MS: Long = 3_000L
     }
 }
 
@@ -142,6 +182,8 @@ class FloatingDictationService : Service() {
     private var currentIdleOpacity: Float = OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY
     private var isDragging: Boolean = false
     private var isDismissHighlighted: Boolean = false
+    private var transcribingStepIndex: Int = 0
+    private val cancelConfirmationPolicy = CancelConfirmationPolicy()
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -152,6 +194,27 @@ class FloatingDictationService : Service() {
                 mainHandler.postDelayed(this, TICK_INTERVAL_MS)
             }
         }
+    }
+
+    private val transcribingLabelRunnable = object : Runnable {
+        override fun run() {
+            if (lastObservedState !is FloatingDictationState.Transcribing) return
+            transcribingStepIndex++
+            val label = primaryLabel ?: return
+            val container = overlayView ?: return
+            val params = layoutParams ?: return
+            label.text = OverlayTranscribingPolicy.dynamicLabel(
+                stepIndex = transcribingStepIndex,
+                labels = transcribingLabels(),
+            )
+            clampParamsToSafeBounds(params, container)
+            runCatching { windowManager?.updateViewLayout(container, params) }
+            mainHandler.postDelayed(this, OverlayTranscribingPolicy.STEP_INTERVAL_MS)
+        }
+    }
+
+    private val resetCancelConfirmRunnable = Runnable {
+        resetCancelConfirmation()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -220,6 +283,8 @@ class FloatingDictationService : Service() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(tickRunnable)
+        mainHandler.removeCallbacks(transcribingLabelRunnable)
+        resetCancelConfirmation()
         stateJob?.cancel()
         stateJob = null
         serviceScope.cancel()
@@ -251,7 +316,7 @@ class FloatingDictationService : Service() {
 
         val primary = TextView(this).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, IDLE_ICON_SP)
             gravity = Gravity.CENTER
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -267,7 +332,28 @@ class FloatingDictationService : Service() {
             visibility = View.GONE
             contentDescription = getString(R.string.floating_cancel_cd)
             setOnClickListener {
-                DictaSessionController.onGlobalCancelRecording()
+                when (cancelConfirmationPolicy.onCancelTap(SystemClock.elapsedRealtime())) {
+                    CancelTapOutcome.ARMED -> {
+                        text = getString(R.string.floating_cancel_confirm_label)
+                        mainHandler.removeCallbacks(resetCancelConfirmRunnable)
+                        mainHandler.postDelayed(
+                            resetCancelConfirmRunnable,
+                            CancelConfirmationPolicy.CONFIRM_WINDOW_MS,
+                        )
+                        this@FloatingDictationService.layoutParams?.let { activeParams ->
+                            clampParamsToSafeBounds(activeParams, container)
+                            runCatching { wm.updateViewLayout(container, activeParams) }
+                            container.post { clampAndUpdateOverlayPosition() }
+                        }
+                    }
+
+                    CancelTapOutcome.IGNORED_DEBOUNCE -> Unit
+
+                    CancelTapOutcome.CONFIRMED -> {
+                        resetCancelConfirmation()
+                        DictaSessionController.onGlobalCancelRecording()
+                    }
+                }
             }
         }
 
@@ -511,9 +597,39 @@ class FloatingDictationService : Service() {
         }
     }
 
+    private fun transcribingLabels(): List<String> = listOf(
+        getString(R.string.floating_transcribing_label),
+        getString(R.string.floating_transcribing_step_processing),
+        getString(R.string.floating_transcribing_step_almost_ready),
+    )
+
+    private fun resetCancelConfirmation() {
+        mainHandler.removeCallbacks(resetCancelConfirmRunnable)
+        cancelConfirmationPolicy.reset()
+        val btn = cancelButton ?: return
+        if (btn.text != "✕") {
+            btn.text = "✕"
+            val container = overlayView
+            val params = layoutParams
+            if (container != null && params != null) {
+                clampParamsToSafeBounds(params, container)
+                runCatching { windowManager?.updateViewLayout(container, params) }
+            }
+        }
+    }
+
     private fun renderFloatingState(state: FloatingDictationState) {
-        val wasRecording = lastObservedState is FloatingDictationState.Recording
+        val prevState = lastObservedState
+        val wasRecording = prevState is FloatingDictationState.Recording
+        val wasTranscribing = prevState is FloatingDictationState.Transcribing
+        val samePhase = (prevState is FloatingDictationState.Recording && state is FloatingDictationState.Recording) ||
+            (prevState is FloatingDictationState.Transcribing && state is FloatingDictationState.Transcribing) ||
+            (prevState == state)
         lastObservedState = state
+
+        if (!samePhase) {
+            resetCancelConfirmation()
+        }
 
         val container = overlayView ?: return
         val label = primaryLabel ?: return
@@ -526,6 +642,8 @@ class FloatingDictationService : Service() {
         when (state) {
             FloatingDictationState.Idle -> {
                 mainHandler.removeCallbacks(tickRunnable)
+                mainHandler.removeCallbacks(transcribingLabelRunnable)
+                transcribingStepIndex = 0
                 val idleSizePx = (IDLE_CIRCLE_DP * density).toInt()
                 params.width = idleSizePx
                 params.height = idleSizePx
@@ -533,7 +651,7 @@ class FloatingDictationService : Service() {
                 container.setPadding(0, 0, 0, 0)
                 container.background = buildIdleCircleDrawable()
                 label.gravity = Gravity.CENTER
-                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, IDLE_ICON_SP)
                 label.text = getString(R.string.floating_idle_label)
                 cancelBtn.visibility = View.GONE
                 container.alpha = OverlayAppearancePolicy.effectiveAlpha(
@@ -544,6 +662,8 @@ class FloatingDictationService : Service() {
             }
 
             is FloatingDictationState.Recording -> {
+                mainHandler.removeCallbacks(transcribingLabelRunnable)
+                transcribingStepIndex = 0
                 if (!wasRecording) {
                     recordingStartedAtMs = SystemClock.elapsedRealtime() - state.elapsedMs
                     mainHandler.removeCallbacks(tickRunnable)
@@ -571,6 +691,14 @@ class FloatingDictationService : Service() {
 
             is FloatingDictationState.Transcribing -> {
                 mainHandler.removeCallbacks(tickRunnable)
+                if (!wasTranscribing) {
+                    transcribingStepIndex = 0
+                    mainHandler.removeCallbacks(transcribingLabelRunnable)
+                    mainHandler.postDelayed(
+                        transcribingLabelRunnable,
+                        OverlayTranscribingPolicy.STEP_INTERVAL_MS,
+                    )
+                }
                 params.width = WindowManager.LayoutParams.WRAP_CONTENT
                 params.height = WindowManager.LayoutParams.WRAP_CONTENT
                 container.gravity = Gravity.CENTER_VERTICAL
@@ -578,13 +706,9 @@ class FloatingDictationService : Service() {
                 container.background = buildPillDrawable(COLOR_TRANSCRIBING)
                 label.gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                label.text = OverlayTranscribingPolicy.formatTranscribingLabel(
-                    completedChunks = state.completedChunks,
-                    totalChunks = state.totalChunks,
-                    baseLabel = getString(R.string.floating_transcribing_label),
-                    progressFormatter = { completed, total ->
-                        getString(R.string.floating_transcribing_progress_label, completed, total)
-                    },
+                label.text = OverlayTranscribingPolicy.dynamicLabel(
+                    stepIndex = transcribingStepIndex,
+                    labels = transcribingLabels(),
                 )
                 cancelBtn.visibility = View.VISIBLE
                 container.alpha = OverlayAppearancePolicy.effectiveAlpha(
@@ -596,6 +720,8 @@ class FloatingDictationService : Service() {
 
             is FloatingDictationState.Notice -> {
                 mainHandler.removeCallbacks(tickRunnable)
+                mainHandler.removeCallbacks(transcribingLabelRunnable)
+                transcribingStepIndex = 0
                 params.width = WindowManager.LayoutParams.WRAP_CONTENT
                 params.height = WindowManager.LayoutParams.WRAP_CONTENT
                 container.gravity = Gravity.CENTER_VERTICAL
@@ -765,7 +891,8 @@ class FloatingDictationService : Service() {
         private const val CHANNEL_ID = "dicta_floating_channel"
         private const val NOTIFICATION_ID = 3001
         private const val TICK_INTERVAL_MS = 100L
-        private const val IDLE_CIRCLE_DP = 50f
+        private const val IDLE_CIRCLE_DP = 42f
+        private const val IDLE_ICON_SP = 18f
         private const val DISMISS_ZONE_DP = 56f
 
         private const val COLOR_IDLE = 0xE61F2937.toInt()

@@ -85,9 +85,9 @@ object SherpaModelPathResolver {
 
 private const val SHERPA_SAMPLE_RATE_HZ = 16_000
 private const val SHERPA_FEATURE_DIM = 80
-private const val SHERPA_NUM_THREADS = 2
 
 private fun createNativeRecognizer(paths: SherpaModelPaths): SherpaRecognizerHandle {
+    val numThreads = SherpaOnnxSttEngine.resolveThreadCount()
     val modelConfig = when (paths.family) {
         SttEngineFamily.WHISPER -> OfflineModelConfig(
             whisper = OfflineWhisperModelConfig(
@@ -97,7 +97,7 @@ private fun createNativeRecognizer(paths: SherpaModelPaths): SherpaRecognizerHan
                 task = "transcribe",
             ),
             tokens = paths.tokensPath,
-            numThreads = SHERPA_NUM_THREADS,
+            numThreads = numThreads,
             debug = false,
             provider = "cpu",
         )
@@ -108,7 +108,7 @@ private fun createNativeRecognizer(paths: SherpaModelPaths): SherpaRecognizerHan
                 mergedDecoder = paths.decoderPath,
             ),
             tokens = paths.tokensPath,
-            numThreads = SHERPA_NUM_THREADS,
+            numThreads = numThreads,
             debug = false,
             provider = "cpu",
         )
@@ -190,5 +190,14 @@ class SherpaOnnxSttEngine(
         recognizer = null
         loadedModelId = null
         loadedLanguageCode = null
+    }
+
+    companion object {
+        const val MIN_THREADS = 1
+        const val MAX_THREADS = 4
+
+        fun resolveThreadCount(
+            availableProcessors: Int = Runtime.getRuntime().availableProcessors(),
+        ): Int = availableProcessors.coerceIn(MIN_THREADS, MAX_THREADS)
     }
 }

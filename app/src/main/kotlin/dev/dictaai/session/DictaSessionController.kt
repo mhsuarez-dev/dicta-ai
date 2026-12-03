@@ -16,6 +16,7 @@ import dev.dictaai.audio.FileEphemeralAudioStore
 import dev.dictaai.core.audio.AudioCaptureController
 import dev.dictaai.core.audio.CaptureStartResult
 import dev.dictaai.core.audio.CaptureState
+import dev.dictaai.core.audio.EndOfSpeechDetector
 import dev.dictaai.core.audio.StopReason
 import dev.dictaai.core.dictation.FloatingDictationState
 import dev.dictaai.core.dictation.GlobalDictationCoordinator
@@ -88,12 +89,14 @@ data class DictaMainUiState(
     val historyEntries: List<DictationEntry> = emptyList(),
     val floatingState: FloatingDictationState = FloatingDictationState.Idle,
     val floatingIdleOpacity: Float = OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY,
+    val autoStopSilenceMs: Long = EndOfSpeechDetector.DEFAULT_SILENCE_TIMEOUT_MS,
     val globalPermissions: GlobalPermissionStatus = GlobalPermissionStatus(),
 )
 
 object DictaSessionController {
     private const val OVERLAY_PREFS_NAME = "dicta_overlay_prefs"
     private const val KEY_FLOATING_IDLE_OPACITY = "floating_idle_opacity"
+    private const val KEY_AUTO_STOP_SILENCE_MS = "auto_stop_silence_ms"
 
     private val initLock = Any()
     private val downloadExecutor = Executors.newSingleThreadExecutor()
@@ -108,6 +111,9 @@ object DictaSessionController {
 
     @Volatile
     private var idleOpacityOverridden = false
+
+    @Volatile
+    private var autoStopOverridden = false
 
     @Volatile
     private var appContext: Context? = null
@@ -205,6 +211,14 @@ object DictaSessionController {
                         }
                     }
                 },
+                silenceTimeoutMsProvider = { _uiState.value.autoStopSilenceMs },
+                onSilenceDetected = {
+                    mainHandler.post {
+                        if (_uiState.value.floatingState is FloatingDictationState.Recording) {
+                            globalCoordinator.onSilenceDetected()
+                        }
+                    }
+                },
             )
             captureController = AudioCaptureController(audioStore, recorder)
 
@@ -247,11 +261,11 @@ object DictaSessionController {
             initialized = true
 
             controlExecutor.execute {
+                val prefs = resolvedAppContext.getSharedPreferences(
+                    OVERLAY_PREFS_NAME,
+                    Context.MODE_PRIVATE,
+                )
                 if (!idleOpacityOverridden) {
-                    val prefs = resolvedAppContext.getSharedPreferences(
-                        OVERLAY_PREFS_NAME,
-                        Context.MODE_PRIVATE,
-                    )
                     val storedOpacity = prefs.getFloat(
                         KEY_FLOATING_IDLE_OPACITY,
                         OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY,
@@ -259,6 +273,15 @@ object DictaSessionController {
                     val clampedOpacity = OverlayAppearancePolicy.clampIdleOpacity(storedOpacity)
                     if (!idleOpacityOverridden) {
                         _uiState.update { it.copy(floatingIdleOpacity = clampedOpacity) }
+                    }
+                }
+                if (!autoStopOverridden) {
+                    val storedAutoStop = prefs.getLong(
+                        KEY_AUTO_STOP_SILENCE_MS,
+                        EndOfSpeechDetector.DEFAULT_SILENCE_TIMEOUT_MS,
+                    ).coerceAtLeast(0L)
+                    if (!autoStopOverridden) {
+                        _uiState.update { it.copy(autoStopSilenceMs = storedAutoStop) }
                     }
                 }
                 val refreshedSnapshot = createdCatalog.refreshIntegrity()
@@ -370,10 +393,28 @@ object DictaSessionController {
         }
     }
 
+    fun setAutoStopSilenceMs(ms: Long) {
+        val sanitized = ms.coerceAtLeast(0L)
+        autoStopOverridden = true
+        _uiState.update { it.copy(autoStopSilenceMs = sanitized) }
+        val context = appContext ?: return
+        controlExecutor.execute {
+            context.getSharedPreferences(OVERLAY_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_AUTO_STOP_SILENCE_MS, sanitized)
+                .apply()
+        }
+    }
+
     fun onGlobalPrimaryTap(): FloatingDictationState {
         if (!initialized) return FloatingDictationState.Idle
         appContext?.let { refreshPermissionState(it) }
         return globalCoordinator.onPrimaryTap()
+    }
+
+    fun onGlobalSilenceDetected(): FloatingDictationState {
+        if (!initialized) return FloatingDictationState.Idle
+        return globalCoordinator.onSilenceDetected()
     }
 
     fun onGlobalCaptureTick(elapsedMs: Long): FloatingDictationState {

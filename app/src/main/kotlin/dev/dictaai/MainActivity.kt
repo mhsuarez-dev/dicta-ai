@@ -18,6 +18,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import dev.dictaai.core.audio.CaptureState
+import dev.dictaai.core.audio.EndOfSpeechDetector
 import dev.dictaai.core.dictation.FloatingDictationState
 import dev.dictaai.core.model.DictationEntry
 import dev.dictaai.core.stt.ModelInstallStatus
@@ -87,6 +91,7 @@ class MainActivity : ComponentActivity() {
                     historyEntries = uiState.historyEntries,
                     floatingState = uiState.floatingState,
                     floatingIdleOpacity = uiState.floatingIdleOpacity,
+                    autoStopSilenceMs = uiState.autoStopSilenceMs,
                     globalPermissions = uiState.globalPermissions,
                     catalogSnapshot = catalogUiState.snapshot,
                     catalogMessage = catalogUiState.catalogMessage,
@@ -103,6 +108,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onIdleOpacityChanged = { opacity ->
                         DictaSessionController.setFloatingIdleOpacity(opacity)
+                    },
+                    onAutoStopSilenceChanged = { ms ->
+                        DictaSessionController.setAutoStopSilenceMs(ms)
                     },
                     onStartRequested = { hasPermission ->
                         DictaSessionController.startCapture(hasPermission)
@@ -212,6 +220,7 @@ fun DictaHomeScreen(
     historyEntries: List<DictationEntry> = emptyList(),
     floatingState: FloatingDictationState = FloatingDictationState.Idle,
     floatingIdleOpacity: Float = OverlayAppearancePolicy.DEFAULT_IDLE_OPACITY,
+    autoStopSilenceMs: Long = EndOfSpeechDetector.DEFAULT_SILENCE_TIMEOUT_MS,
     globalPermissions: GlobalPermissionStatus = GlobalPermissionStatus(),
     catalogSnapshot: SttCatalogSnapshot = SttCatalogSnapshot(emptyList(), null),
     catalogMessage: String? = null,
@@ -219,6 +228,7 @@ fun DictaHomeScreen(
     onRefreshPermissions: () -> Unit = {},
     onToggleFloatingService: (Boolean) -> Unit = {},
     onIdleOpacityChanged: (Float) -> Unit = {},
+    onAutoStopSilenceChanged: (Long) -> Unit = {},
     onStartRequested: (Boolean) -> Unit = {},
     onStop: () -> Unit = {},
     onCancel: () -> Unit = {},
@@ -364,7 +374,9 @@ fun DictaHomeScreen(
                     permissions = globalPermissions,
                     floatingState = floatingState,
                     floatingIdleOpacity = floatingIdleOpacity,
+                    autoStopSilenceMs = autoStopSilenceMs,
                     onIdleOpacityChanged = onIdleOpacityChanged,
+                    onAutoStopSilenceChanged = onAutoStopSilenceChanged,
                     onRequestMic = {
                         floatingMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     },
@@ -572,12 +584,15 @@ fun DictaHomeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FloatingDictationCard(
     permissions: GlobalPermissionStatus,
     floatingState: FloatingDictationState,
     floatingIdleOpacity: Float,
+    autoStopSilenceMs: Long,
     onIdleOpacityChanged: (Float) -> Unit,
+    onAutoStopSilenceChanged: (Long) -> Unit,
     onRequestMic: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilityDisclosure: () -> Unit,
@@ -682,6 +697,47 @@ private fun FloatingDictationCard(
                 )
             }
 
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "Auto-detención por silencio",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                val autoStopOptions = listOf(
+                    0L to "Desactivado",
+                    1_500L to "1,5 s",
+                    2_000L to "2 s",
+                    3_000L to "3 s",
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for ((optionMs, optionLabel) in autoStopOptions) {
+                        val selected = autoStopSilenceMs == optionMs
+                        val buttonPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        if (selected) {
+                            Button(
+                                onClick = { onAutoStopSilenceChanged(optionMs) },
+                                contentPadding = buttonPadding,
+                            ) {
+                                Text(optionLabel, maxLines = 1)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { onAutoStopSilenceChanged(optionMs) },
+                                contentPadding = buttonPadding,
+                            ) {
+                                Text(optionLabel, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (permissions.isFloatingServiceRunning) {
                     OutlinedButton(onClick = { onToggleService(false) }) {
@@ -763,12 +819,7 @@ private fun openAppDetailsSettings(context: Context) {
 private fun formatFloatingState(state: FloatingDictationState): String = when (state) {
     FloatingDictationState.Idle -> "Reposo"
     is FloatingDictationState.Recording -> "Grabando (${formatDuration(state.elapsedMs)})"
-    is FloatingDictationState.Transcribing -> if (state.totalChunks > 1) {
-        val clamped = state.completedChunks.coerceIn(0, state.totalChunks)
-        "Transcribiendo ($clamped/${state.totalChunks})"
-    } else {
-        "Transcribiendo"
-    }
+    is FloatingDictationState.Transcribing -> "Transcribiendo…"
     is FloatingDictationState.Notice -> state.message
 }
 
