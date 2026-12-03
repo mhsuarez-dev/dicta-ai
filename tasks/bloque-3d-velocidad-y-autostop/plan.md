@@ -51,8 +51,17 @@
 ## Matriz de verificación (Puerta G4)
 | Criterio | Test / Método | Estado | Evidencia |
 | :--- | :--- | :--- | :--- |
-| `C1` | `T1`: `PauseSegmentationAndAntiLoopTest` + `FamilySegmentationSpeedTest` (PCM sintético + motor falso `:core`: Whisper ≤30 s en 1 pasada, >30 s corte ~28 s/≤30 s; Moonshine 45 s en 1 pasada sin cortes + silencio puro `NoSpeechDetected`) | `PENDIENTE` | — |
-| `C1` | `T2`: `SherpaOnnxConfigTest` (tabla de núcleos `0, 1, 2, 4, 8` → `resolveThreadCount()` en `1..4`) | `PENDIENTE` | — |
-| `C2` | `T3`: `EndOfSpeechDetectorTest` (secuencias PCM + casos borde: silencio inicial, pausas breves, off `0 ms`, disparo único tras voz ≥300 ms + silencio 2 s) | `PENDIENTE` | — |
-| `C2` | `T4`: `AutoStopDictationTest` (coordinador con dobles + carrera simultánea con toque manual + audio <0,5 s) | `PENDIENTE` | — |
-| `C3` | `T5`: `FloatingUxAndKeepPasteTest` + `KeepPasteAndOverlayTranscribingTest` (políticas puras: opacidad 40%, rotación dinámica sin `X/Y`, ventana confirmación 2 toques `✕` `[300 ms..3 s]`) | `PENDIENTE` | — |
+| `C1` | `T1`: `PauseSegmentationAndAntiLoopTest` + `FamilySegmentationSpeedTest` (Whisper ≤30 s en 1 pasada, >30 s corte ~28 s/≤30 s; Moonshine 45 s en 1 pasada sin cortes + silencio puro `NoSpeechDetected`) | `VERDE` | `:core:test` (`a2d989b` → `fc7e1a2`), `BUILD SUCCESSFUL` |
+| `C1` | `T2`: `SherpaOnnxConfigTest` (tabla de núcleos `0, -2, 1, 2, 4, 8` → `resolveThreadCount()` en `1..4`) | `VERDE` | `:app:testDebugUnitTest` (`a2d989b` → `fc7e1a2`), `BUILD SUCCESSFUL` |
+| `C2` | `T3`: `EndOfSpeechDetectorTest` (silencio inicial, pausas breves, off `0 ms`, disparo único tras voz ≥300 ms + silencio 2 s) | `VERDE` | `:core:test` (`a2d989b` → `fc7e1a2`), `BUILD SUCCESSFUL` |
+| `C2` | `T4`: `AutoStopDictationTest` (`onSilenceDetected()` + carrera con toque manual + descarte `< 0,5 s`) | `VERDE` | `:core:test` (`a2d989b` → `fc7e1a2`), `BUILD SUCCESSFUL` |
+| `C3` | `T5`: `FloatingUxAndKeepPasteTest` + `KeepPasteAndOverlayTranscribingTest` (opacidad 40%, rotación dinámica sin `X/Y`, confirmación 2 toques `✕` `[300 ms..3 s]`) | `VERDE` | `:app:testDebugUnitTest` (`a2d989b` → `fc7e1a2`), `BUILD SUCCESSFUL` |
+
+## Comparativa de rendimiento (Antes vs. Después)
+| Métrica | Antes (Bloque 3C) | Después (Bloque 3D) |
+| :--- | :--- | :--- |
+| Pasadas Whisper en audio de `25 s` | `2` pasadas de 30 s | `1` pasada (`-50%`) |
+| Pasadas Whisper en audio de `50 s` | `3–4` pasadas de 30 s | `2` pasadas (`~-40%`) |
+| Pasadas Moonshine en audio de `45 s` | `3` pasadas (cortado) | `1` pasada sin cortes |
+| Hilos CPU (`sherpa-onnx`) | `2` hilos fijos | Hasta `4` hilos (`1..4`) |
+| Círculo flotante / Opacidad / `✕` | `50 dp` · `30%` · 1 toque | `42 dp` · `40%` · 2 toques (`0,3–3 s`) |

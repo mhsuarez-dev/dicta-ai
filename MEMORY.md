@@ -24,18 +24,18 @@
 | :--- | :--- | :--- |
 | Bloque 1 — Esqueleto Android + núcleo `:core` + historial Local-First + arnés | hecho y probado | `:core:test` + `:app:testDebugUnitTest` + `:app:assembleDebug` + `:app:lintDebug` |
 | Bloque 2 — Captura efímera (5 min) + catálogo STT 100% local + transcripción offline | hecho y probado (2A, 2B y 2C cerradas y revisadas — `APROBADO`, `0 🔴`, `0 🟡`, tag `v0.2.0`) | `tasks/captura-efimera.md`, `tasks/catalogo-stt-local.md`, `tasks/transcripcion-offline-stt.md` (`832cd87`..`011a1c3`) |
-| Bloque 3 — Botón flotante + Accesibilidad (cursor, sin contraseñas, Gboard) + historial | hecho y probado (3, 3B y 3C cerrados, pendiente `/revisar`) | `tasks/bloque-3-dictado-global/`, `tasks/bloque-3b-ux-flotante-y-paste/`, `tasks/bloque-3c-pegado-largo-y-antibucle/` (`3cff636`..`defea2e`) |
+| Bloque 3 — Botón flotante + Accesibilidad (cursor, sin contraseñas, Gboard) + historial | hecho y probado (3, 3B, 3C y 3D cerrados, pendiente `/revisar`) | `tasks/bloque-3-dictado-global/`, `tasks/bloque-3b-ux-flotante-y-paste/`, `tasks/bloque-3c-pegado-largo-y-antibucle/`, `tasks/bloque-3d-velocidad-y-autostop/` (`3cff636`..`fc7e1a2`) |
 | Bloque 4 — Catálogo mini-LLM local (pulido acotado secuencial) | pendiente | `docs/PRD.md` § 5 |
 | Bloque 5 — Conectores BYOK solo pulido LLM (HTTPS estricto + Keystore) | pendiente | `docs/PRD.md` § 5 |
 
 ## Cambios sin Publicar (desde último tag `v0.2.0`)
 
-- `Bloque 3 + 3B + 3C` implementados (`tasks/bloque-3-dictado-global/`, `tasks/bloque-3b-ux-flotante-y-paste/`, `tasks/bloque-3c-pegado-largo-y-antibucle/`): botón flotante circular `🎙` con opacidad configurable (`15%–100%`, defecto `30%`), zona inferior `✕`, progreso `⏳ X/Y…` y cancelación segura solo por `✕` al transcribir; `ACTION_PASTE` prioritario en todo editable no sensible (Google Keep con portapapeles vacío incluido) + fallback/rescate en pérdida de foco a `60 s`; segmentación streaming por pausas (`10–20 s`) y filtro determinista anti-bucle Whisper Tiny (`≥ 3` repeticiones).
+- `Bloque 3 + 3B + 3C + 3D` implementados (`tasks/bloque-3-dictado-global/`, `tasks/bloque-3b-ux-flotante-y-paste/`, `tasks/bloque-3c-pegado-largo-y-antibucle/`, `tasks/bloque-3d-velocidad-y-autostop/`): botón flotante circular `🎙` (`42 dp`, opacidad `15%–100%`, defecto `40%`), zona inferior `✕`, textos dinámicos en `Transcribing` (sin `X/Y`) y confirmación inline 2 toques en `✕` (`0,3–3 s`) sin perder foco Gboard; auto-detención por silencio (`EndOfSpeechDetector`, defecto `2 s`, selector `Off/1,5 s/2 s/3 s`); segmentación STT adaptada por familia (Whisper `≤ 30 s` en 1 pasada y corte en pausas `~28 s` si `> 30 s`; Moonshine sin cortes por tiempo) + `4` hilos CPU (`resolveThreadCount`); `ACTION_PASTE` prioritario en todo editable no sensible + rescate `60 s` y filtro anti-bucle Whisper Tiny (`≥ 3`).
 
 ## Última Sesión y Próximos Pasos
 
-- **Última sesión** (`2026-12-03`): **Bloque 3C** implementado y verificado (`b38638d`..`defea2e`): pegado real `ACTION_PASTE` en todo editable no sensible (arregla Google Keep con portapapeles vacío), rescate `60 s` en pérdida de foco, progreso `⏳ X/Y…` con `✕` seguro, segmentador por pausas (`AudioPauseSegmenter`) y filtro anti-bucle (`WhisperRepetitionCleaner`).
-- **Siguiente paso**: Validar APK en dispositivo físico (Google Keep en dictados cortos y largos + Whisper Tiny sin bucles), ejecutar `/revisar` sobre Bloque 3 + 3B + 3C (Riesgo `Alto`), y luego continuar con **Bloque 4** (mini-LLM local).
+- **Última sesión** (`2026-12-03`): **Bloque 3D** implementado y verificado (`a2d989b`..`fc7e1a2`): velocidad STT optimizada por familia (Whisper `≤ 30 s` sin cortes / `~28 s` si `> 30 s`, Moonshine sin cortes) + hasta `4` hilos CPU, auto-detención por silencio (`EndOfSpeechDetector` + `onSilenceDetected()` + selector en ajustes), círculo `42 dp` al `40%`, texto dinámico en `Transcribing` y confirmación inline 2 toques en `✕`.
+- **Siguiente paso**: Validar APK en dispositivo físico (velocidad STT, auto-stop por silencio y confirmación `✕`), ejecutar `/revisar` sobre Bloque 3 completo (3 + 3B + 3C + 3D, Riesgo `Alto`), y luego continuar con **Bloque 4** (mini-LLM local optimizado en latencia).
 
 ## Pendientes de Control
 

@@ -1,6 +1,6 @@
 # Intent: Bloque 3D — Velocidad STT, Auto-Detención por Silencio y UX Flotante Refinada
 
-- **Estado**: `en_progreso`
+- **Estado**: `cerrada`
 - **Riesgo**: `Medio` — *Motivo*: ajusta la estrategia de segmentación por familia de motor (`WHISPER` vs `MOONSHINE`), el número de hilos CPU en `sherpa-onnx`, añade detección de fin de habla (auto-stop) en `:core`/grabador y refina la UX del botón flotante (tamaño, opacidad por defecto, etiqueta dinámica y confirmación de `✕`). No modifica permisos, seguridad de campos sensibles ni almacenamiento de claves.
 - **Ruta y Estrategia**: `Con flujo` · `Tests formales`
 
