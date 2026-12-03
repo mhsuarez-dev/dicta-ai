@@ -45,5 +45,5 @@
 
 - **Scoping estático**: enumerar todas las rutas editables del `trabajador` antes de delegar (`~/.ai-dev/APRENDIZAJES.md`).
 - **Memoria gama media-baja**: nunca mantener STT y mini-LLM cargados simultáneamente en RAM.
-- **Concurrencia UI/I/O**: mutar `MutableStateFlow` siempre con `.update {}`, no compartir un `SingleThreadExecutor` entre I/O largo y acciones rápidas de UI, y nunca ejecutar I/O de disco ni locks compartidos con background en el hilo principal de UI.
+- **Concurrencia UI/I/O**: mutar `MutableStateFlow` siempre con `.update {}`, no compartir un `SingleThreadExecutor` entre I/O largo y acciones rápidas de UI, nunca ejecutar I/O de disco ni locks compartidos con background en el hilo principal de UI, y jamás ejecutar bloqueos síncronos hacia `MainLooper` (`latch.await`) bajo locks que también adquiera el hilo UI.
 - **Accesibilidad `ACTION_PASTE` con portapapeles vacío**: Android `TextView`/`EditText` omite `ACTION_PASTE` de `node.actionList` cuando `ClipboardManager.hasPrimaryClip()` es falso; nunca condicionar `ACTION_PASTE` a `actionList` antes de copiar al portapapeles (y refrescar el nodo con `refresh()` antes de pegar).

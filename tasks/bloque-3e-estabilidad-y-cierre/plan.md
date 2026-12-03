@@ -54,10 +54,10 @@
 ## Matriz de verificación (Puerta G4)
 | Criterio | Test / Método | Estado | Evidencia |
 | :--- | :--- | :--- | :--- |
-| `C1` | `T1`: Unitario `:core` (`FamilySegmentationSpeedTest`) — Moonshine `45 s` dividido en segmentos `≤ 30 s` y unión limpia | `PENDIENTE` | — |
-| `C2` | `T2`: Concurrencia con `CountDownLatch` (`GlobalDictationCoordinatorConcurrencyTest`) — `copySensitive()` fuera de `stateLock` y cancelación concurrente segura | `PENDIENTE` | — |
-| `C4` | `T3`: Tabla 3 casos en `:core` (`GlobalDictationCoordinatorConcurrencyTest`) — precedencia `isSensitive` > `!isEditable` en otra app > `fingerprint` distinto | `PENDIENTE` | — |
-| `C3` | `T4`: Unitario `:app` con spy/contador I/O (`CatalogCacheAndSessionTest`) — `readGlobalPermissions` en UI sin llamar `catalogController.snapshot()` | `PENDIENTE` | — |
-| `C4` | `T5`: Unitario `:app` con política/nodo fake (`AccessibilityRefreshPolicyTest`) — `refresh()` previo a `extractRawNodeInfo()` y aborto si `false` | `PENDIENTE` | — |
-| `C5` | `T6`: Tabla `:app` + política (`FloatingUxAndKeepPasteTest`) — `clampIdleOpacity` (`<0.15f`, `>1.0f`, `NaN`, `±Infinity`) y ticks `Recording` sin re-layout | `PENDIENTE` | — |
+| `C1` | `T1`: Unitario `:core` (`FamilySegmentationSpeedTest`) — Moonshine `45 s` dividido en segmentos `≤ 30 s` y unión limpia | `VERDE` | `:core:test` (`4598b97` → `ab8db1a`), `BUILD SUCCESSFUL` |
+| `C2` | `T2`: Concurrencia con `CountDownLatch` (`GlobalDictationCoordinatorConcurrencyTest`) — `copySensitive()` fuera de `stateLock` y cancelación concurrente segura | `VERDE` | `:core:test` (`4598b97` → `ab8db1a`), `BUILD SUCCESSFUL` |
+| `C4` | `T3`: Tabla 3 casos en `:core` (`GlobalDictationCoordinatorConcurrencyTest`) — precedencia `isSensitive` > `!isEditable` en otra app > `fingerprint` distinto | `VERDE` | `:core:test` (`4598b97` → `ab8db1a`), `BUILD SUCCESSFUL` |
+| `C3` | `T4`: Unitario `:app` con spy/contador I/O (`CatalogCacheAndSessionTest`) — `readGlobalPermissions` en UI sin llamar `catalogController.snapshot()` | `VERDE` | `:app:testDebugUnitTest` (`4598b97` → `ab8db1a`), `BUILD SUCCESSFUL` |
+| `C4` | `T5`: Unitario `:app` con política/nodo fake (`AccessibilityRefreshPolicyTest`) — `refresh()` previo a `extractRawNodeInfo()` y aborto si `false` | `VERDE` | `:app:testDebugUnitTest` (`4598b97` → `ab8db1a`), `BUILD SUCCESSFUL` |
+| `C5` | `T6`: Tabla `:app` + política (`FloatingUxAndKeepPasteTest`) — `clampIdleOpacity` (`<0.15f`, `>1.0f`, `NaN`, `±Infinity`) y ticks `Recording` sin re-layout | `VERDE` | `:app:testDebugUnitTest` (`4598b97` → `ab8db1a`), `BUILD SUCCESSFUL` |
 
