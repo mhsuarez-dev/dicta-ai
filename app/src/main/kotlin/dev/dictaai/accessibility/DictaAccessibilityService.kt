@@ -79,8 +79,7 @@ internal object AccessibilityNodeActionPolicy {
         val snapshot = NodeFieldInspector.inspect(node.extractRawInfo()) ?: return false
         if (!snapshot.isEditable ||
             snapshot.isSensitive ||
-            snapshot.fingerprint == null ||
-            snapshot.fingerprint != expected
+            !expected.isSameTargetApp(snapshot.fingerprint)
         ) {
             return false
         }
@@ -100,8 +99,7 @@ internal object AccessibilityNodeActionPolicy {
         val snapshot = NodeFieldInspector.inspect(node.extractRawInfo()) ?: return false
         if (!snapshot.isEditable ||
             snapshot.isSensitive ||
-            snapshot.fingerprint == null ||
-            snapshot.fingerprint != expected
+            !expected.isSameTargetApp(snapshot.fingerprint)
         ) {
             return false
         }

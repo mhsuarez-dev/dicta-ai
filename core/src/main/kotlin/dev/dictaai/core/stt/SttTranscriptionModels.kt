@@ -33,6 +33,9 @@ sealed interface TranscriptionOutcome {
         val effectiveLanguageCode: String,
         val historySaved: Boolean,
         val languageFallbackNotice: String? = null,
+        val liveChunksCount: Int = 0,
+        val tailChunksCount: Int = 0,
+        val finalizeDurationMs: Long = 0L,
     ) : TranscriptionOutcome
 
     data class NoSpeechDetected(

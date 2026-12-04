@@ -6,6 +6,7 @@ data class LiveChunkConfig(
     val minSpeechSamples: Int,
     val hardMaxSamples: Int,
     val pauseSamples: Int,
+    val softMaxSamples: Int = hardMaxSamples,
     val sampleRateHz: Int = AudioPauseSegmenter.SAMPLE_RATE_HZ,
     val frameSamples: Int = AudioPauseSegmenter.FRAME_SAMPLES,
     val silenceRmsThreshold: Float = AudioPauseSegmenter.SILENCE_RMS_THRESHOLD,
@@ -16,6 +17,9 @@ data class LiveChunkConfig(
     init {
         require(minSpeechSamples > 0) { "minSpeechSamples debe ser > 0" }
         require(hardMaxSamples >= minSpeechSamples) { "hardMaxSamples debe ser >= minSpeechSamples" }
+        require(softMaxSamples in minSpeechSamples..hardMaxSamples) {
+            "softMaxSamples debe estar en minSpeechSamples..hardMaxSamples"
+        }
         require(pauseSamples > 0) { "pauseSamples debe ser > 0" }
         require(frameSamples > 0) { "frameSamples debe ser > 0" }
     }
@@ -26,12 +30,14 @@ data class LiveChunkConfig(
                 minSpeechSamples = 18 * AudioPauseSegmenter.SAMPLE_RATE_HZ,
                 hardMaxSamples = 28 * AudioPauseSegmenter.SAMPLE_RATE_HZ,
                 pauseSamples = 5_600,
+                softMaxSamples = 25 * AudioPauseSegmenter.SAMPLE_RATE_HZ,
             )
 
             SttEngineFamily.MOONSHINE -> LiveChunkConfig(
-                minSpeechSamples = 10 * AudioPauseSegmenter.SAMPLE_RATE_HZ,
-                hardMaxSamples = 22 * AudioPauseSegmenter.SAMPLE_RATE_HZ,
-                pauseSamples = 5_600,
+                minSpeechSamples = 6 * AudioPauseSegmenter.SAMPLE_RATE_HZ,
+                hardMaxSamples = 12 * AudioPauseSegmenter.SAMPLE_RATE_HZ,
+                pauseSamples = 4_800,
+                softMaxSamples = 10 * AudioPauseSegmenter.SAMPLE_RATE_HZ,
             )
         }
     }
@@ -68,10 +74,20 @@ class LiveSpeechChunker(
 
     private val preSpeechMaxFrames: Int = (config.preSpeechMarginSamples / config.frameSamples).coerceAtLeast(0)
     private val preSpeechRing: Array<FloatArray> = Array(preSpeechMaxFrames) { FloatArray(config.frameSamples) }
+    private val preSpeechRms = FloatArray(preSpeechMaxFrames)
+    private val preSpeechEndOffsets = IntArray(preSpeechMaxFrames)
     private var preSpeechHead: Int = 0
     private var preSpeechCount: Int = 0
 
     private val activeBuffer = FloatArray(config.hardMaxSamples)
+    private val maxActiveFrames = (config.hardMaxSamples + config.frameSamples - 1) / config.frameSamples + 2
+    private val frameStarts = IntArray(maxActiveFrames)
+    private val frameLens = IntArray(maxActiveFrames)
+    private val frameRmsList = FloatArray(maxActiveFrames)
+    private val frameIsSpeechList = BooleanArray(maxActiveFrames)
+    private val frameEndOffsets = IntArray(maxActiveFrames)
+    private var activeFrameCount: Int = 0
+
     private var activeBufferLen: Int = 0
     private var speechStarted: Boolean = false
     private var accumulatedSpeechSamples: Int = 0
@@ -138,19 +154,19 @@ class LiveSpeechChunker(
 
         if (!speechStarted) {
             if (!isSpeech) {
-                pushPreSpeechFrame()
+                pushPreSpeechFrame(rms, frameEndSampleOffset)
                 return null
             }
 
             speechStarted = true
             flushPreSpeechFramesToActive()
-            appendFrameToActive()
+            appendFrameToActive(rms, isSpeech = true, frameEndSampleOffset = frameEndSampleOffset)
             accumulatedSpeechSamples = config.frameSamples
             trailingSilenceSamples = 0
             internalSilenceCompacted = false
 
             if (activeBufferLen >= config.hardMaxSamples) {
-                return emitActiveChunk(frameEndSampleOffset)
+                return emitAtHardLimit(frameEndSampleOffset)
             }
             return null
         }
@@ -159,9 +175,9 @@ class LiveSpeechChunker(
             trailingSilenceSamples = 0
             internalSilenceCompacted = false
             accumulatedSpeechSamples += config.frameSamples
-            appendFrameToActive()
+            appendFrameToActive(rms, isSpeech = true, frameEndSampleOffset = frameEndSampleOffset)
             if (activeBufferLen >= config.hardMaxSamples) {
-                return emitActiveChunk(frameEndSampleOffset)
+                return emitAtHardLimit(frameEndSampleOffset)
             }
             return null
         }
@@ -170,28 +186,43 @@ class LiveSpeechChunker(
         if (accumulatedSpeechSamples >= config.minSpeechSamples &&
             trailingSilenceSamples >= config.pauseSamples
         ) {
-            appendFrameToActive()
+            appendFrameToActive(rms, isSpeech = false, frameEndSampleOffset = frameEndSampleOffset)
             return emitActiveChunk(frameEndSampleOffset)
         }
 
         if (trailingSilenceSamples <= config.maxInternalSilenceSamples) {
-            appendFrameToActive()
+            appendFrameToActive(rms, isSpeech = false, frameEndSampleOffset = frameEndSampleOffset)
             if (activeBufferLen >= config.hardMaxSamples) {
-                return emitActiveChunk(frameEndSampleOffset)
+                return emitAtHardLimit(frameEndSampleOffset)
             }
         } else if (!internalSilenceCompacted) {
             internalSilenceCompacted = true
             val trimSamples = (config.maxInternalSilenceSamples - config.compactedSilenceSamples).coerceAtLeast(0)
-            activeBufferLen = (activeBufferLen - trimSamples).coerceAtLeast(0)
+            val newLen = (activeBufferLen - trimSamples).coerceAtLeast(0)
+            activeBufferLen = newLen
+            while (activeFrameCount > 0 && frameStarts[activeFrameCount - 1] >= newLen) {
+                activeFrameCount--
+            }
+            if (activeFrameCount > 0) {
+                val lastIdx = activeFrameCount - 1
+                val endPos = frameStarts[lastIdx] + frameLens[lastIdx]
+                if (endPos > newLen) {
+                    val trimmed = endPos - newLen
+                    frameLens[lastIdx] = newLen - frameStarts[lastIdx]
+                    frameEndOffsets[lastIdx] -= trimmed
+                }
+            }
         }
 
         return null
     }
 
-    private fun pushPreSpeechFrame() {
+    private fun pushPreSpeechFrame(rms: Float, frameEndSampleOffset: Int) {
         if (preSpeechMaxFrames <= 0) return
         val writeIndex = (preSpeechHead + preSpeechCount) % preSpeechMaxFrames
         frameBuffer.copyInto(preSpeechRing[writeIndex])
+        preSpeechRms[writeIndex] = rms
+        preSpeechEndOffsets[writeIndex] = frameEndSampleOffset
         if (preSpeechCount < preSpeechMaxFrames) {
             preSpeechCount++
         } else {
@@ -211,13 +242,20 @@ class LiveSpeechChunker(
                 startIndex = 0,
                 endIndex = copyCount,
             )
+            recordActiveFrame(
+                start = activeBufferLen,
+                len = copyCount,
+                rms = preSpeechRms[ringIdx],
+                isSpeech = false,
+                endOffset = preSpeechEndOffsets[ringIdx] - (config.frameSamples - copyCount),
+            )
             activeBufferLen += copyCount
         }
         preSpeechHead = 0
         preSpeechCount = 0
     }
 
-    private fun appendFrameToActive() {
+    private fun appendFrameToActive(rms: Float, isSpeech: Boolean, frameEndSampleOffset: Int) {
         val space = config.hardMaxSamples - activeBufferLen
         if (space <= 0) return
         val copyCount = minOf(config.frameSamples, space)
@@ -227,7 +265,140 @@ class LiveSpeechChunker(
             startIndex = 0,
             endIndex = copyCount,
         )
+        recordActiveFrame(
+            start = activeBufferLen,
+            len = copyCount,
+            rms = rms,
+            isSpeech = isSpeech,
+            endOffset = frameEndSampleOffset - (config.frameSamples - copyCount),
+        )
         activeBufferLen += copyCount
+    }
+
+    private fun recordActiveFrame(
+        start: Int,
+        len: Int,
+        rms: Float,
+        isSpeech: Boolean,
+        endOffset: Int,
+    ) {
+        if (activeFrameCount >= maxActiveFrames || len <= 0) return
+        frameStarts[activeFrameCount] = start
+        frameLens[activeFrameCount] = len
+        frameRmsList[activeFrameCount] = rms
+        frameIsSpeechList[activeFrameCount] = isSpeech
+        frameEndOffsets[activeFrameCount] = endOffset
+        activeFrameCount++
+    }
+
+    private fun emitAtHardLimit(frameEndSampleOffset: Int): LiveChunk {
+        if (config.softMaxSamples >= config.hardMaxSamples || activeFrameCount == 0) {
+            return emitActiveChunk(frameEndSampleOffset)
+        }
+
+        var bestIdx = -1
+        var bestRms = Float.MAX_VALUE
+        for (i in 0 until activeFrameCount) {
+            val frameEndPos = frameStarts[i] + frameLens[i]
+            if (frameEndPos in config.softMaxSamples..activeBufferLen) {
+                val rms = frameRmsList[i]
+                if (rms < bestRms) {
+                    bestRms = rms
+                    bestIdx = i
+                }
+            }
+        }
+
+        if (bestIdx == -1 || bestIdx >= activeFrameCount - 1) {
+            return emitActiveChunk(frameEndSampleOffset)
+        }
+
+        val cutBufferLen = frameStarts[bestIdx] + frameLens[bestIdx]
+        val cutEndOffset = frameEndOffsets[bestIdx]
+        val samples = activeBuffer.copyOf(cutBufferLen)
+        shiftLeftoverAfterCut(cutFrameIdx = bestIdx, cutBufferLen = cutBufferLen)
+        return LiveChunk(
+            samples = samples,
+            endSampleOffset = cutEndOffset,
+        )
+    }
+
+    private fun shiftLeftoverAfterCut(cutFrameIdx: Int, cutBufferLen: Int) {
+        val newActiveLen = activeBufferLen - cutBufferLen
+        if (newActiveLen <= 0 || cutFrameIdx >= activeFrameCount - 1) {
+            resetAccumulator()
+            return
+        }
+
+        activeBuffer.copyInto(
+            destination = activeBuffer,
+            destinationOffset = 0,
+            startIndex = cutBufferLen,
+            endIndex = activeBufferLen,
+        )
+
+        val remainingFrames = activeFrameCount - (cutFrameIdx + 1)
+        var anySpeech = false
+        var speechSamples = 0
+        for (k in 0 until remainingFrames) {
+            val src = cutFrameIdx + 1 + k
+            frameStarts[k] = frameStarts[src] - cutBufferLen
+            frameLens[k] = frameLens[src]
+            frameRmsList[k] = frameRmsList[src]
+            frameIsSpeechList[k] = frameIsSpeechList[src]
+            frameEndOffsets[k] = frameEndOffsets[src]
+            if (frameIsSpeechList[k]) {
+                anySpeech = true
+                speechSamples += frameLens[k]
+            }
+        }
+
+        if (!anySpeech) {
+            preSpeechHead = 0
+            preSpeechCount = 0
+            if (preSpeechMaxFrames > 0) {
+                val keepFrom = (remainingFrames - preSpeechMaxFrames).coerceAtLeast(0)
+                for (k in keepFrom until remainingFrames) {
+                    if (frameLens[k] == config.frameSamples) {
+                        val writeIndex = (preSpeechHead + preSpeechCount) % preSpeechMaxFrames
+                        activeBuffer.copyInto(
+                            destination = preSpeechRing[writeIndex],
+                            destinationOffset = 0,
+                            startIndex = frameStarts[k],
+                            endIndex = frameStarts[k] + config.frameSamples,
+                        )
+                        preSpeechRms[writeIndex] = frameRmsList[k]
+                        preSpeechEndOffsets[writeIndex] = frameEndOffsets[k]
+                        preSpeechCount++
+                    }
+                }
+            }
+            activeBufferLen = 0
+            activeFrameCount = 0
+            speechStarted = false
+            accumulatedSpeechSamples = 0
+            trailingSilenceSamples = 0
+            internalSilenceCompacted = false
+            return
+        }
+
+        var trailingSilence = 0
+        for (k in remainingFrames - 1 downTo 0) {
+            if (!frameIsSpeechList[k]) {
+                trailingSilence += frameLens[k]
+            } else {
+                break
+            }
+        }
+
+        activeBufferLen = newActiveLen
+        activeFrameCount = remainingFrames
+        speechStarted = true
+        accumulatedSpeechSamples = speechSamples
+        trailingSilenceSamples = trailingSilence
+        internalSilenceCompacted = false
+        preSpeechHead = 0
+        preSpeechCount = 0
     }
 
     private fun emitActiveChunk(endSampleOffset: Int): LiveChunk {
@@ -241,6 +412,7 @@ class LiveSpeechChunker(
 
     private fun resetAccumulator() {
         activeBufferLen = 0
+        activeFrameCount = 0
         speechStarted = false
         accumulatedSpeechSamples = 0
         trailingSilenceSamples = 0

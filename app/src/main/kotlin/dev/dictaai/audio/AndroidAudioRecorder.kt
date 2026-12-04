@@ -24,6 +24,7 @@ class AndroidAudioRecorder(
     private val silenceTimeoutMsProvider: () -> Long = { 0L },
     private val onSilenceDetected: () -> Unit = {},
     private val onPcm16Chunk: (String, ByteArray, Int, Long) -> Unit = { _, _, _, _ -> },
+    private val onCaptureStarting: (String) -> Unit = {},
 ) : AudioRecorderPort {
 
     private class RecordingSession(
@@ -167,6 +168,7 @@ class AndroidAudioRecorder(
             }
         }, "dicta-audio-reader")
         session.thread = thread
+        runCatching { onCaptureStarting(handle.audioId) }
         thread.start()
     }
 

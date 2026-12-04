@@ -33,6 +33,7 @@ import dev.dictaai.core.stt.SelectModelResult
 import dev.dictaai.core.stt.SttCatalogController
 import dev.dictaai.core.stt.SttCatalogPolicy
 import dev.dictaai.core.stt.SttCatalogSnapshot
+import dev.dictaai.core.stt.SttEngineFamily
 import dev.dictaai.core.stt.SttErrorMessages
 import dev.dictaai.core.stt.SttLanguageMode
 import dev.dictaai.core.stt.TranscriptionError
@@ -44,13 +45,13 @@ import dev.dictaai.stt.FileSttModelStorage
 import dev.dictaai.stt.HttpsSttDownloader
 import dev.dictaai.stt.SafeTarBz2Extractor
 import dev.dictaai.stt.SherpaOnnxSttEngine
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,6 +64,104 @@ object FloatingSessionPolicy {
         isFloatingActive: Boolean,
         isTranscribing: Boolean,
     ): Boolean = !isFloatingActive && !isTranscribing
+}
+
+internal class LiveChunkerBridge(
+    private val maxInFlight: Int = DEFAULT_MAX_IN_FLIGHT,
+    private val onChunkEmitted: (
+        audioId: String,
+        samples: FloatArray,
+        endSampleOffset: Int,
+        onFinished: (accepted: Boolean) -> Unit,
+    ) -> Unit,
+) {
+    private class ActiveChunkerState(
+        val audioId: String,
+        val chunker: LiveSpeechChunker,
+        val inFlightCount: AtomicInteger = AtomicInteger(0),
+        @Volatile var stopped: Boolean = false,
+        var receivedFirstChunk: Boolean = false,
+    )
+
+    private val lock = Any()
+    private var active: ActiveChunkerState? = null
+
+    fun startIfNotActive(audioId: String, family: SttEngineFamily): Boolean {
+        synchronized(lock) {
+            val current = active
+            if (current != null && current.audioId == audioId && !current.stopped) {
+                return false
+            }
+            current?.stopped = true
+            active = ActiveChunkerState(
+                audioId = audioId,
+                chunker = LiveSpeechChunker(LiveChunkConfig.forFamily(family)),
+            )
+            return true
+        }
+    }
+
+    fun feed(
+        audioId: String,
+        buffer: ByteArray,
+        read: Int,
+        totalBytesWritten: Long,
+    ) {
+        val current = synchronized(lock) { active } ?: return
+        if (current.audioId != audioId || current.stopped) return
+
+        val emitted = synchronized(current) {
+            if (current.stopped) return
+            if (!current.receivedFirstChunk) {
+                current.receivedFirstChunk = true
+                if (totalBytesWritten != read.toLong()) {
+                    current.stopped = true
+                    return
+                }
+            }
+            current.chunker.onPcm16Chunk(buffer, read)
+        }
+
+        for (chunk in emitted) {
+            if (current.stopped) break
+            val inFlight = current.inFlightCount.incrementAndGet()
+            if (inFlight > maxInFlight) {
+                current.inFlightCount.decrementAndGet()
+                current.stopped = true
+                break
+            }
+            onChunkEmitted(audioId, chunk.samples, chunk.endSampleOffset) { accepted ->
+                current.inFlightCount.decrementAndGet()
+                if (!accepted) {
+                    current.stopped = true
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        synchronized(lock) {
+            active?.stopped = true
+            active = null
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_IN_FLIGHT = 4
+    }
+}
+
+internal object TranscriptionStatusFormatter {
+    fun formatCompletedMetricsNote(outcome: TranscriptionOutcome.Completed): String {
+        val durationSec = String.format(Locale.US, "%.1f", outcome.finalizeDurationMs / 1000.0)
+        val base = "Último dictado (${outcome.modelId}): espera $durationSec s · " +
+            "${outcome.liveChunksCount} en vivo + ${outcome.tailChunksCount} al final."
+        return if (outcome.languageFallbackNotice != null) {
+            "$base ${outcome.languageFallbackNotice}"
+        } else {
+            base
+        }
+    }
 }
 
 data class SttCatalogUiState(
@@ -160,18 +259,10 @@ object DictaSessionController {
     private const val OVERLAY_PREFS_NAME = "dicta_overlay_prefs"
     private const val KEY_FLOATING_IDLE_OPACITY = "floating_idle_opacity"
     private const val KEY_AUTO_STOP_SILENCE_MS = "auto_stop_silence_ms"
-    private const val MAX_IN_FLIGHT_LIVE_CHUNKS = 2
-
-    private class ActiveLiveChunker(
-        val audioId: String,
-        val chunker: LiveSpeechChunker,
-        val inFlightCount: AtomicInteger = AtomicInteger(0),
-        @Volatile var stopped: Boolean = false,
-        var receivedFirstChunk: Boolean = false,
-    )
 
     private val initLock = Any()
     private val prefsOverrideLock = Any()
+    private val warmupLock = Any()
     private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val transcriptionExecutor = Executors.newSingleThreadExecutor()
     private val historyExecutor = Executors.newSingleThreadExecutor()
@@ -179,11 +270,11 @@ object DictaSessionController {
     private val prefsExecutor = Executors.newSingleThreadExecutor()
     private val progressThrottleNs = TimeUnit.MILLISECONDS.toNanos(150L)
     private val historyReady = CountDownLatch(1)
-    private val activeLiveChunker = AtomicReference<ActiveLiveChunker?>(null)
 
     @Volatile
     private var initialized = false
 
+    private var activeWarmupAudioId: String? = null
     private var idleOpacityOverridden = false
     private var autoStopOverridden = false
 
@@ -217,6 +308,25 @@ object DictaSessionController {
     private lateinit var clipboardFallback: AndroidClipboardFallback
     private lateinit var globalCoordinator: GlobalDictationCoordinator
     private val sttEngine = SherpaOnnxSttEngine()
+    private val liveChunkerBridge = LiveChunkerBridge { audioId, samples, endSampleOffset, onFinished ->
+        transcriptionExecutor.execute {
+            var accepted = false
+            try {
+                val state = captureController.state
+                val stillSameAudio = (state as? CaptureState.Recording)?.audioId == audioId ||
+                    (state as? CaptureState.Completed)?.handle?.audioId == audioId
+                if (stillSameAudio) {
+                    accepted = transcriptionController.submitLiveChunk(
+                        audioId = audioId,
+                        samples = samples,
+                        endSampleOffset = endSampleOffset,
+                    )
+                }
+            } finally {
+                onFinished(accepted)
+            }
+        }
+    }
 
     private val catalogCache = CatalogSnapshotCache(backgroundExecutor = controlExecutor)
     val catalogUiState: StateFlow<SttCatalogUiState> = catalogCache.catalogUiState
@@ -298,6 +408,9 @@ object DictaSessionController {
                 onPcm16Chunk = { audioId, buffer, read, totalBytesWritten ->
                     feedLiveChunker(audioId, buffer, read, totalBytesWritten)
                 },
+                onCaptureStarting = { audioId ->
+                    startLiveSessionAndChunker(audioId, _uiState.value.languageMode)
+                },
             )
             captureController = AudioCaptureController(audioStore, recorder)
 
@@ -340,6 +453,11 @@ object DictaSessionController {
                 },
                 onLiveRecordingStopped = {
                     stopLiveChunker(cancelSession = false)
+                },
+                onTranscriptionCompleted = { completed ->
+                    _uiState.update {
+                        it.copy(statusNote = TranscriptionStatusFormatter.formatCompletedMetricsNote(completed))
+                    }
                 },
             )
 
@@ -961,43 +1079,49 @@ object DictaSessionController {
         audioId: String,
         languageMode: SttLanguageMode,
     ) {
-        stopLiveChunker(cancelSession = false)
-
         val snap = catalogUiState.value.snapshot
         val cachedFamily = snap.models
             .firstOrNull { it.spec.id == snap.activeModelId && it.status == ModelInstallStatus.Installed }
             ?.spec
             ?.family
-        if (cachedFamily != null) {
-            activeLiveChunker.set(
-                ActiveLiveChunker(
-                    audioId = audioId,
-                    chunker = LiveSpeechChunker(LiveChunkConfig.forFamily(cachedFamily)),
-                ),
-            )
+        val chunkerStarted = if (cachedFamily != null) {
+            liveChunkerBridge.startIfNotActive(audioId, cachedFamily)
+        } else {
+            false
+        }
+
+        val shouldScheduleWarmup = synchronized(warmupLock) {
+            val changed = activeWarmupAudioId != audioId
+            if (changed) {
+                activeWarmupAudioId = audioId
+            }
+            changed || chunkerStarted
+        }
+        if (!shouldScheduleWarmup) {
+            return
         }
 
         transcriptionExecutor.execute {
             val captureState = captureController.state
-            val stillRelevant = (captureState as? CaptureState.Recording)?.audioId == audioId ||
+            val isCurrentCapture = (captureState as? CaptureState.Recording)?.audioId == audioId ||
                 (captureState as? CaptureState.Completed)?.handle?.audioId == audioId
-            if (!stillRelevant) {
+            val isStarting = synchronized(warmupLock) { activeWarmupAudioId == audioId }
+            if (!isCurrentCapture && !isStarting) {
                 return@execute
             }
             val family = transcriptionController.warmupAndBeginLiveSession(audioId, languageMode)
             if (family == null) {
-                val current = activeLiveChunker.get()
-                if (current != null && current.audioId == audioId) {
-                    activeLiveChunker.compareAndSet(current, null)
-                }
+                liveChunkerBridge.stop()
+            } else if (cachedFamily == null) {
+                liveChunkerBridge.startIfNotActive(audioId, family)
             }
         }
     }
 
     private fun stopLiveChunker(cancelSession: Boolean) {
-        val prev = activeLiveChunker.getAndSet(null)
-        if (prev != null) {
-            prev.stopped = true
+        liveChunkerBridge.stop()
+        synchronized(warmupLock) {
+            activeWarmupAudioId = null
         }
         if (cancelSession) {
             transcriptionController.cancelLiveSession()
@@ -1010,47 +1134,7 @@ object DictaSessionController {
         read: Int,
         totalBytesWritten: Long,
     ) {
-        val active = activeLiveChunker.get() ?: return
-        if (active.audioId != audioId || active.stopped) return
-
-        if (!active.receivedFirstChunk) {
-            active.receivedFirstChunk = true
-            if (totalBytesWritten != read.toLong()) {
-                active.stopped = true
-                return
-            }
-        }
-
-        val emitted = active.chunker.onPcm16Chunk(buffer, read)
-        for (chunk in emitted) {
-            if (active.stopped) break
-            if (active.inFlightCount.get() >= MAX_IN_FLIGHT_LIVE_CHUNKS) {
-                active.stopped = true
-                break
-            }
-            active.inFlightCount.incrementAndGet()
-            val samples = chunk.samples
-            val endOffset = chunk.endSampleOffset
-            transcriptionExecutor.execute {
-                try {
-                    val state = captureController.state
-                    val stillSameAudio = (state as? CaptureState.Recording)?.audioId == audioId ||
-                        (state as? CaptureState.Completed)?.handle?.audioId == audioId
-                    if (stillSameAudio) {
-                        val accepted = transcriptionController.submitLiveChunk(
-                            audioId = audioId,
-                            samples = samples,
-                            endSampleOffset = endOffset,
-                        )
-                        if (!accepted) {
-                            active.stopped = true
-                        }
-                    }
-                } finally {
-                    active.inFlightCount.decrementAndGet()
-                }
-            }
-        }
+        liveChunkerBridge.feed(audioId, buffer, read, totalBytesWritten)
     }
 
     private fun isFloatingSessionActive(): Boolean {
@@ -1069,18 +1153,8 @@ object DictaSessionController {
     }
 
     private fun formatTranscriptionOutcome(outcome: TranscriptionOutcome): String = when (outcome) {
-        is TranscriptionOutcome.Completed -> {
-            val base = if (outcome.historySaved) {
-                "Transcripción completada (${outcome.modelId}, ${outcome.effectiveLanguageCode}) y audio borrado."
-            } else {
-                "Transcripción completada y audio borrado, pero no se pudo guardar en el historial."
-            }
-            if (outcome.languageFallbackNotice != null) {
-                "$base ${outcome.languageFallbackNotice}"
-            } else {
-                base
-            }
-        }
+        is TranscriptionOutcome.Completed ->
+            TranscriptionStatusFormatter.formatCompletedMetricsNote(outcome)
         is TranscriptionOutcome.NoSpeechDetected -> {
             val base = "No se detectó habla; audio efímero borrado."
             if (outcome.languageFallbackNotice != null) {

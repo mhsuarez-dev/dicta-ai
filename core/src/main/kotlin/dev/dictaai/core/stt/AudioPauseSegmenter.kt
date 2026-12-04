@@ -45,10 +45,12 @@ object AudioPauseSegmenter {
         maxSamples: Int = Pcm16ChunkReader.DEFAULT_MAX_SAMPLES,
         allowSplitting: Boolean = true,
         startSampleOffset: Int = 0,
+        maxSegmentSamples: Int = HARD_MAX_SAMPLES,
         onSegment: (segmentIndex: Int, totalSegments: Int, samples: FloatArray) -> Boolean,
     ): Int {
         require(maxSamples >= 0) { "maxSamples debe ser >= 0" }
         require(startSampleOffset >= 0) { "startSampleOffset debe ser >= 0" }
+        require(maxSegmentSamples >= FRAME_SAMPLES) { "maxSegmentSamples debe ser >= $FRAME_SAMPLES" }
 
         val file = File(pcmPath)
         if (!file.exists() || !file.isFile) {
@@ -72,6 +74,7 @@ object AudioPauseSegmenter {
             frameRms = frameRms,
             totalSamples = remainingSamples,
             allowSplitting = allowSplitting,
+            maxSegmentSamples = maxSegmentSamples,
         )
         if (packedSegments.isEmpty()) {
             return 0
@@ -143,11 +146,14 @@ object AudioPauseSegmenter {
         frameRms: FloatArray,
         totalSamples: Int,
         allowSplitting: Boolean = true,
+        maxSegmentSamples: Int = HARD_MAX_SAMPLES,
     ): List<IntRange> {
+        require(maxSegmentSamples >= FRAME_SAMPLES) { "maxSegmentSamples debe ser >= $FRAME_SAMPLES" }
         val packed = planPackedSegments(
             frameRms = frameRms,
             totalSamples = totalSamples,
             allowSplitting = allowSplitting,
+            maxSegmentSamples = maxSegmentSamples,
         )
         if (packed.isEmpty()) {
             return emptyList()
@@ -159,7 +165,7 @@ object AudioPauseSegmenter {
                 result.add(ranges[0])
             } else {
                 val mergedRange = ranges.first().first..ranges.last().last
-                if (!allowSplitting || mergedRange.last - mergedRange.first + 1 <= HARD_MAX_SAMPLES) {
+                if (!allowSplitting || mergedRange.last - mergedRange.first + 1 <= maxSegmentSamples) {
                     result.add(mergedRange)
                 } else {
                     result.addAll(ranges)
@@ -173,7 +179,9 @@ object AudioPauseSegmenter {
         frameRms: FloatArray,
         totalSamples: Int,
         allowSplitting: Boolean = true,
+        maxSegmentSamples: Int = HARD_MAX_SAMPLES,
     ): List<List<IntRange>> {
+        require(maxSegmentSamples >= FRAME_SAMPLES) { "maxSegmentSamples debe ser >= $FRAME_SAMPLES" }
         if (totalSamples <= 0 || frameRms.isEmpty()) {
             return emptyList()
         }
@@ -250,13 +258,29 @@ object AudioPauseSegmenter {
             }
         }
 
+        val effectiveHardMax = maxSegmentSamples
+        val effectiveTarget = if (maxSegmentSamples == HARD_MAX_SAMPLES) {
+            TARGET_SEGMENT_SAMPLES
+        } else {
+            ((maxSegmentSamples.toLong() * TARGET_SEGMENT_SAMPLES) / HARD_MAX_SAMPLES)
+                .toInt()
+                .coerceIn(FRAME_SAMPLES, effectiveHardMax)
+        }
+        val effectiveSearchMin = if (maxSegmentSamples == HARD_MAX_SAMPLES) {
+            SEARCH_MIN_SAMPLES
+        } else {
+            ((maxSegmentSamples.toLong() * SEARCH_MIN_SAMPLES) / HARD_MAX_SAMPLES)
+                .toInt()
+                .coerceIn(FRAME_SAMPLES, effectiveTarget)
+        }
+
         val pieces = mutableListOf<SegmentPiece>()
         for (region in rawRegions) {
             var curStart = region.startSample
-            while (region.endSample - curStart > HARD_MAX_SAMPLES) {
-                val minCut = curStart + SEARCH_MIN_SAMPLES
-                val maxCut = curStart + HARD_MAX_SAMPLES
-                val targetCut = curStart + TARGET_SEGMENT_SAMPLES
+            while (region.endSample - curStart > effectiveHardMax) {
+                val minCut = curStart + effectiveSearchMin
+                val maxCut = curStart + effectiveHardMax
+                val targetCut = curStart + effectiveTarget
 
                 val minFrame = (minCut + FRAME_SAMPLES - 1) / FRAME_SAMPLES
                 val maxFrame = maxCut / FRAME_SAMPLES
@@ -308,7 +332,7 @@ object AudioPauseSegmenter {
 
             if (speechGap <= INTERNAL_SILENCE_COMPACT_THRESHOLD_SAMPLES && rangeGap >= 0) {
                 val extraSamples = rangeGap + piece.sampleCount
-                if (currentTotalSamples + extraSamples <= HARD_MAX_SAMPLES) {
+                if (currentTotalSamples + extraSamples <= effectiveHardMax) {
                     val lastIdx = currentRanges.lastIndex
                     currentRanges[lastIdx] = currentRanges[lastIdx].first..piece.range.last
                     currentTotalSamples += extraSamples
@@ -320,7 +344,7 @@ object AudioPauseSegmenter {
                     lastPiece = piece
                 }
             } else {
-                if (currentTotalSamples + piece.sampleCount <= HARD_MAX_SAMPLES) {
+                if (currentTotalSamples + piece.sampleCount <= effectiveHardMax) {
                     currentRanges.add(piece.range)
                     currentTotalSamples += piece.sampleCount
                     lastPiece = piece

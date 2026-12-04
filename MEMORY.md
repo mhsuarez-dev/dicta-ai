@@ -24,18 +24,19 @@
 | :--- | :--- | :--- |
 | Bloque 1 — Esqueleto Android + núcleo `:core` + historial Local-First + arnés | hecho y probado | `:core:test` + `:app:testDebugUnitTest` + `:app:assembleDebug` + `:app:lintDebug` |
 | Bloque 2 — Captura efímera (5 min) + catálogo STT 100% local + transcripción offline | hecho y probado (2A, 2B y 2C cerradas y revisadas — `APROBADO`, `0 🔴`, `0 🟡`, tag `v0.2.0`) | `tasks/captura-efimera.md`, `tasks/catalogo-stt-local.md`, `tasks/transcripcion-offline-stt.md` (`832cd87`..`011a1c3`) |
-| Bloque 3 — Botón flotante + Accesibilidad (cursor, sin contraseñas, Gboard) + historial | hecho y probado (3–3F; 3–3E revisados — `APROBADO`, `0 🔴`, `0 🟡`; 3F cerrado en `Guiado`) | `tasks/bloque-3-dictado-global/`, `tasks/bloque-3b-ux-flotante-y-paste/`, `tasks/bloque-3c-pegado-largo-y-antibucle/`, `tasks/bloque-3d-velocidad-y-autostop/`, `tasks/bloque-3e-estabilidad-y-cierre/`, `tasks/bloque-3f-antibucle-y-velocidad-stt.md` |
+| Bloque 3 — Botón flotante + Accesibilidad (cursor, sin contraseñas, Gboard) + historial | hecho y probado (3–3G; 3–3E revisados — `APROBADO`, `0 🔴`, `0 🟡`; 3F–3G cerrados en `Guiado`) | `tasks/bloque-3-dictado-global/`, `tasks/bloque-3b-ux-flotante-y-paste/`, `tasks/bloque-3c-pegado-largo-y-antibucle/`, `tasks/bloque-3d-velocidad-y-autostop/`, `tasks/bloque-3e-estabilidad-y-cierre/`, `tasks/bloque-3f-antibucle-y-velocidad-stt.md`, `tasks/bloque-3g-streaming-real-y-foco-app.md` |
 | Bloque 4 — Catálogo mini-LLM local (pulido acotado secuencial) | pendiente | `docs/PRD.md` § 5 |
 | Bloque 5 — Conectores BYOK solo pulido LLM (HTTPS estricto + Keystore) | pendiente | `docs/PRD.md` § 5 |
 
 ## Cambios sin Publicar (desde último tag `v0.3.0`)
 
 - **Bloque 3F (`Guiado`)**: anti-repetición intra-token (`B.C.B.C...`, letras `≥ 4×`) + ecos `2×` de frases largas (`4..12` palabras con tolerancia a palabra funcional), empaquetado de voz `≤ 30 s` con compactación de silencios `> 1 s`, precarga del modelo activo al iniciar grabación y transcripción incremental en vivo por familia con backpressure y guarda de offset byte-exacto.
+- **Bloque 3G (`Guiado`, ancla `b508d41`)**: eliminación de condición de carrera al arrancar el streaming en vivo (`onCaptureStarting` + `LiveChunkerBridge` idempotente, backpressure `4`), chunks cortos para Moonshine (`6/10/12 s` con corte en mínima energía RMS y cola final `≤ 12 s`), validación de foco por misma app (`isSameTargetApp` sin falsos "Cambio de pantalla" por `boundsKey`/`windowId`/`viewId`, preservando bloqueo en otra app y contraseñas) y métricas de espera/bloques en vivo en `statusNote` sin exponer texto dictado.
 
 ## Última Sesión y Próximos Pasos
 
-- **Última sesión** (`2026-12-03`): **Bloque 3F (`Guiado`)** cerrado y verificado (`:core:test`, `:app:testDebugUnitTest`, `:app:assembleDebug`, `:app:lintDebug`, `verificar-cierre.mjs` → `PASA`).
-- **Siguiente paso**: Probar APK debug actualizado en dispositivo físico (Moonshine y Whisper Base con audios largos) y decidir si ejecutar `/revisar`, publicar (`push`) o avanzar al **Bloque 4** (mini-LLM local).
+- **Última sesión** (`2026-12-03`): **Bloque 3G (`Guiado`)** cerrado y verificado (`:core:test`, `:app:testDebugUnitTest`, `:app:assembleDebug`, `:app:lintDebug`, `verificar-cierre.mjs --verify-red` → `PASA`).
+- **Siguiente paso**: Probar APK debug actualizado en dispositivo físico (Moonshine con audios largos, verificar tiempo de espera y bloques en vivo en la nota de estado y ausencia de falsos "Cambio de pantalla") y decidir si ejecutar `/revisar`, publicar (`push`) o avanzar al **Bloque 4** (mini-LLM local).
 
 ## Pendientes de Control
 

@@ -4,7 +4,10 @@ data class TargetFieldFingerprint(
     val packageName: String,
     val windowId: Int,
     val fieldKey: String,
-)
+) {
+    fun isSameTargetApp(other: TargetFieldFingerprint?): Boolean =
+        other != null && packageName.isNotBlank() && packageName == other.packageName
+}
 
 data class TargetFieldSnapshot(
     val isEditable: Boolean,

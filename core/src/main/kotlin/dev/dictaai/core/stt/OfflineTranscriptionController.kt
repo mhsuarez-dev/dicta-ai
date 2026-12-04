@@ -30,6 +30,7 @@ class OfflineTranscriptionController(
     ) {
         val chunkTexts = mutableListOf<String>()
         var committedSampleOffset: Int = 0
+        var processedChunksCount: Int = 0
 
         @Volatile
         var cancelled: Boolean = false
@@ -206,6 +207,7 @@ class OfflineTranscriptionController(
                     if (cleaned.isNotEmpty()) {
                         session.chunkTexts.add(cleaned)
                     }
+                    session.processedChunksCount++
                     if (endSampleOffset > session.committedSampleOffset) {
                         session.committedSampleOffset = endSampleOffset
                     }
@@ -275,6 +277,7 @@ class OfflineTranscriptionController(
         languageMode: SttLanguageMode,
         onProgress: ((completedChunks: Int, totalChunks: Int) -> Unit)?,
     ): TranscriptionOutcome {
+        val finalizeStartMs = clockMs()
         val completed = captureController.state as? CaptureState.Completed
             ?: run {
                 cancelLiveSession()
@@ -312,7 +315,7 @@ class OfflineTranscriptionController(
         val spec = catalogItem.spec
         val (effectiveLanguage, fallbackNotice) = resolveLanguage(spec, languageMode)
 
-        val (initialChunks, startSampleOffset) = synchronized(liveLock) {
+        val (initialChunks, startSampleOffset, liveChunksCount) = synchronized(liveLock) {
             val session = activeLiveSession
             activeLiveSession = null
             if (session != null &&
@@ -323,10 +326,14 @@ class OfflineTranscriptionController(
                 session.effectiveLanguage == effectiveLanguage &&
                 session.committedSampleOffset > 0
             ) {
-                session.chunkTexts.toList() to session.committedSampleOffset
+                Triple(
+                    session.chunkTexts.toList(),
+                    session.committedSampleOffset,
+                    session.processedChunksCount,
+                )
             } else {
                 session?.cancelled = true
-                emptyList<String>() to 0
+                Triple(emptyList<String>(), 0, 0)
             }
         }
 
@@ -346,6 +353,7 @@ class OfflineTranscriptionController(
         return try {
             captureController.consumeAndDelete { handle ->
                 val chunkTexts = initialChunks.toMutableList()
+                var tailChunksCount = 0
                 try {
                     val handleChunk: (Int, Int, FloatArray) -> Boolean = { chunkIndex, totalChunks, samples ->
                         if (cancelRequested.get()) {
@@ -361,6 +369,7 @@ class OfflineTranscriptionController(
                         } catch (_: Throwable) {
                             throw DecodeAbortException()
                         }
+                        tailChunksCount++
                         val cleanedChunk = WhisperRepetitionCleaner.clean(decoded.trim())
                         if (cleanedChunk.isNotEmpty()) {
                             chunkTexts.add(cleanedChunk)
@@ -391,6 +400,7 @@ class OfflineTranscriptionController(
                             maxSamples = maxSamples,
                             allowSplitting = true,
                             startSampleOffset = startSampleOffset,
+                            maxSegmentSamples = maxSegmentSamplesForFamily(spec.family),
                             onSegment = handleChunk,
                         )
                     }
@@ -414,6 +424,7 @@ class OfflineTranscriptionController(
                 }
 
                 val now = clockMs()
+                val finalizeDurationMs = (now - finalizeStartMs).coerceAtLeast(0L)
                 val entry = DictationEntry(
                     id = idGenerator(),
                     finalText = finalText,
@@ -432,6 +443,9 @@ class OfflineTranscriptionController(
                     effectiveLanguageCode = effectiveLanguage,
                     historySaved = historySaved,
                     languageFallbackNotice = fallbackNotice,
+                    liveChunksCount = liveChunksCount,
+                    tailChunksCount = tailChunksCount,
+                    finalizeDurationMs = finalizeDurationMs,
                 )
             }
         } catch (_: CancelledAbortException) {
@@ -535,8 +549,13 @@ class OfflineTranscriptionController(
         return languageMode.code to null
     }
 
+    private fun maxSegmentSamplesForFamily(family: SttEngineFamily): Int = when (family) {
+        SttEngineFamily.MOONSHINE -> 12 * EXPECTED_SAMPLE_RATE_HZ
+        SttEngineFamily.WHISPER -> AudioPauseSegmenter.HARD_MAX_SAMPLES
+    }
+
     companion object {
-        const val MAX_QUEUED_LIVE_CHUNKS = 2
+        const val MAX_QUEUED_LIVE_CHUNKS = 4
         private const val EXPECTED_SAMPLE_RATE_HZ = 16_000
         private const val EXPECTED_CHANNELS = 1
         private const val EXPECTED_BITS_PER_SAMPLE = 16

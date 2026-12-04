@@ -21,6 +21,7 @@ class GlobalDictationCoordinator(
     private val onStateChanged: ((FloatingDictationState) -> Unit)? = null,
     private val onLiveRecordingStarted: ((audioId: String, languageMode: SttLanguageMode) -> Unit)? = null,
     private val onLiveRecordingStopped: (() -> Unit)? = null,
+    private val onTranscriptionCompleted: ((TranscriptionOutcome.Completed) -> Unit)? = null,
 ) {
     private val stateLock = Any()
 
@@ -525,6 +526,7 @@ class GlobalDictationCoordinator(
         if (synchronized(stateLock) { token != sessionGeneration }) {
             return
         }
+        onTranscriptionCompleted?.invoke(outcome)
 
         if (!focusPort.isAccessibilityActive()) {
             synchronized(stateLock) {
@@ -578,9 +580,7 @@ class GlobalDictationCoordinator(
             return
         }
 
-        if (currentSnapshot.fingerprint == null ||
-            currentSnapshot.fingerprint != expectedFingerprint
-        ) {
+        if (!expectedFingerprint.isSameTargetApp(currentSnapshot.fingerprint)) {
             synchronized(stateLock) {
                 if (token == sessionGeneration) {
                     showNoticeLocked(
