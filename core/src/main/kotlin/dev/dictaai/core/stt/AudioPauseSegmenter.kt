@@ -17,18 +17,38 @@ object AudioPauseSegmenter {
     const val SILENCE_MARGIN_SAMPLES = 4_000
     const val SILENCE_RMS_THRESHOLD = 0.008f
     const val MIN_SEGMENTABLE_CHUNK_SAMPLES = 16_000
+    const val INTERNAL_SILENCE_COMPACT_THRESHOLD_SAMPLES = 16_000
 
     private const val LONG_SILENCE_MIN_SAMPLES = 8_000
     private const val LONG_SILENCE_MIN_FRAMES = LONG_SILENCE_MIN_SAMPLES / FRAME_SAMPLES
     private const val SILENCE_MARGIN_FRAMES = SILENCE_MARGIN_SAMPLES / FRAME_SAMPLES
+    private const val RMS_BUFFER_BYTES = 65_536
+
+    private data class RawSpeechRegion(
+        val startSample: Int,
+        val endSample: Int,
+        val speechStartSample: Int,
+        val speechEndSample: Int,
+    )
+
+    private data class SegmentPiece(
+        val range: IntRange,
+        val speechStartSample: Int,
+        val speechEndSample: Int,
+    ) {
+        val sampleCount: Int
+            get() = range.last - range.first + 1
+    }
 
     fun readSegments(
         pcmPath: String,
         maxSamples: Int = Pcm16ChunkReader.DEFAULT_MAX_SAMPLES,
         allowSplitting: Boolean = true,
+        startSampleOffset: Int = 0,
         onSegment: (segmentIndex: Int, totalSegments: Int, samples: FloatArray) -> Boolean,
     ): Int {
         require(maxSamples >= 0) { "maxSamples debe ser >= 0" }
+        require(startSampleOffset >= 0) { "startSampleOffset debe ser >= 0" }
 
         val file = File(pcmPath)
         if (!file.exists() || !file.isFile) {
@@ -36,47 +56,80 @@ object AudioPauseSegmenter {
         }
 
         val availableSamples = file.length() / 2L
-        val totalSamplesLong = minOf(availableSamples, maxSamples.toLong())
-        if (totalSamplesLong <= 0L) {
+        val effectiveEndSample = minOf(availableSamples, maxSamples.toLong())
+        val remainingSamplesLong = effectiveEndSample - startSampleOffset.toLong()
+        if (remainingSamplesLong <= 0L) {
             return 0
         }
 
-        val totalSamples = totalSamplesLong.toInt()
-        val frameRms = computeFrameRms(file, totalSamples)
-        val segments = planSegments(
+        val remainingSamples = remainingSamplesLong.toInt()
+        val frameRms = computeFrameRms(
+            file = file,
+            startSampleOffset = startSampleOffset,
+            sampleCount = remainingSamples,
+        )
+        val packedSegments = planPackedSegments(
             frameRms = frameRms,
-            totalSamples = totalSamples,
+            totalSamples = remainingSamples,
             allowSplitting = allowSplitting,
         )
-        if (segments.isEmpty()) {
+        if (packedSegments.isEmpty()) {
             return 0
         }
 
-        val maxSegmentSamples = segments.maxOf { it.last - it.first + 1 }
-        val byteBuffer = ByteArray(maxSegmentSamples * 2)
+        var maxRangeSamples = 0
+        for (group in packedSegments) {
+            for (range in group) {
+                val len = range.last - range.first + 1
+                if (len > maxRangeSamples) {
+                    maxRangeSamples = len
+                }
+            }
+        }
+        if (maxRangeSamples <= 0) {
+            return 0
+        }
+
+        val byteBuffer = ByteArray(maxRangeSamples * 2)
         var processedSegments = 0
 
         RandomAccessFile(file, "r").use { raf ->
-            for ((index, range) in segments.withIndex()) {
-                val segSamples = range.last - range.first + 1
-                val bytesToRead = segSamples * 2
-                raf.seek(range.first.toLong() * 2L)
-                val bytesRead = readFully(raf, byteBuffer, bytesToRead)
-                val actualSamples = bytesRead / 2
-                if (actualSamples <= 0) {
+            for ((index, ranges) in packedSegments.withIndex()) {
+                val expectedSamples = ranges.sumOf { (it.last - it.first + 1).coerceAtLeast(0) }
+                if (expectedSamples <= 0) {
                     continue
                 }
+                val assembled = FloatArray(expectedSamples)
+                var writePos = 0
 
-                val floatSamples = FloatArray(actualSamples)
-                for (i in 0 until actualSamples) {
-                    val low = byteBuffer[i * 2].toInt() and 0xFF
-                    val high = byteBuffer[i * 2 + 1].toInt()
-                    val sample = (high shl 8) or low
-                    floatSamples[i] = sample / 32768.0f
+                for (range in ranges) {
+                    val segSamples = range.last - range.first + 1
+                    if (segSamples <= 0) continue
+                    val bytesToRead = segSamples * 2
+                    raf.seek((startSampleOffset.toLong() + range.first.toLong()) * 2L)
+                    val bytesRead = readFully(raf, byteBuffer, bytesToRead)
+                    val actualSamples = bytesRead / 2
+                    if (actualSamples <= 0) continue
+
+                    for (i in 0 until actualSamples) {
+                        val low = byteBuffer[i * 2].toInt() and 0xFF
+                        val high = byteBuffer[i * 2 + 1].toInt()
+                        val sample = (high shl 8) or low
+                        assembled[writePos++] = sample / 32768.0f
+                    }
+                }
+
+                if (writePos <= 0) {
+                    continue
+                }
+                val floatSamples = if (writePos == assembled.size) {
+                    assembled
+                } else {
+                    assembled.copyOf(writePos)
                 }
 
                 processedSegments++
-                val shouldContinue = onSegment(index, segments.size, floatSamples)
+                val shouldContinue = onSegment(index, packedSegments.size, floatSamples)
                 if (!shouldContinue) {
                     break
                 }
@@ -91,6 +144,36 @@ object AudioPauseSegmenter {
         totalSamples: Int,
         allowSplitting: Boolean = true,
     ): List<IntRange> {
+        val packed = planPackedSegments(
+            frameRms = frameRms,
+            totalSamples = totalSamples,
+            allowSplitting = allowSplitting,
+        )
+        if (packed.isEmpty()) {
+            return emptyList()
+        }
+
+        val result = ArrayList<IntRange>(packed.size)
+        for (ranges in packed) {
+            if (ranges.size == 1) {
+                result.add(ranges[0])
+            } else {
+                val mergedRange = ranges.first().first..ranges.last().last
+                if (!allowSplitting || mergedRange.last - mergedRange.first + 1 <= HARD_MAX_SAMPLES) {
+                    result.add(mergedRange)
+                } else {
+                    result.addAll(ranges)
+                }
+            }
+        }
+        return result
+    }
+
+    fun planPackedSegments(
+        frameRms: FloatArray,
+        totalSamples: Int,
+        allowSplitting: Boolean = true,
+    ): List<List<IntRange>> {
         if (totalSamples <= 0 || frameRms.isEmpty()) {
             return emptyList()
         }
@@ -112,7 +195,7 @@ object AudioPauseSegmenter {
             val marginEndFrame = (lastSpeech + 1 + SILENCE_MARGIN_FRAMES).coerceAtMost(nFrames)
             val startSample = (marginStartFrame * FRAME_SAMPLES).coerceIn(0, totalSamples)
             val endSample = (marginEndFrame * FRAME_SAMPLES).coerceIn(0, totalSamples)
-            return if (startSample < endSample) listOf(startSample until endSample) else emptyList()
+            return if (startSample < endSample) listOf(listOf(startSample until endSample)) else emptyList()
         }
 
         val speechRegions = mutableListOf<Pair<Int, Int>>()
@@ -145,23 +228,32 @@ object AudioPauseSegmenter {
             return emptyList()
         }
 
-        val rawRegions = mutableListOf<Pair<Int, Int>>()
+        val rawRegions = mutableListOf<RawSpeechRegion>()
         var minAllowedStart = 0
         for ((sFrame, eFrame) in speechRegions) {
             val marginStartFrame = (sFrame - SILENCE_MARGIN_FRAMES).coerceAtLeast(0)
             val marginEndFrame = (eFrame + SILENCE_MARGIN_FRAMES).coerceAtMost(nFrames)
             val startSample = (marginStartFrame * FRAME_SAMPLES).coerceAtLeast(minAllowedStart)
             val endSample = minOf(marginEndFrame * FRAME_SAMPLES, totalSamples)
+            val speechStartSample = minOf(sFrame * FRAME_SAMPLES, endSample)
+            val speechEndSample = minOf(eFrame * FRAME_SAMPLES, endSample)
             if (startSample < endSample) {
-                rawRegions.add(startSample to endSample)
+                rawRegions.add(
+                    RawSpeechRegion(
+                        startSample = startSample,
+                        endSample = endSample,
+                        speechStartSample = speechStartSample,
+                        speechEndSample = speechEndSample,
+                    ),
+                )
                 minAllowedStart = endSample
             }
         }
 
-        val result = mutableListOf<IntRange>()
-        for ((regionStart, regionEnd) in rawRegions) {
-            var curStart = regionStart
-            while (regionEnd - curStart > HARD_MAX_SAMPLES) {
+        val pieces = mutableListOf<SegmentPiece>()
+        for (region in rawRegions) {
+            var curStart = region.startSample
+            while (region.endSample - curStart > HARD_MAX_SAMPLES) {
                 val minCut = curStart + SEARCH_MIN_SAMPLES
                 val maxCut = curStart + HARD_MAX_SAMPLES
                 val targetCut = curStart + TARGET_SEGMENT_SAMPLES
@@ -173,7 +265,7 @@ object AudioPauseSegmenter {
 
                 for (cutFrame in minFrame..maxFrame) {
                     val candidateSample = cutFrame * FRAME_SAMPLES
-                    if (candidateSample <= curStart || candidateSample >= regionEnd) continue
+                    if (candidateSample <= curStart || candidateSample >= region.endSample) continue
                     val leftFrame = (cutFrame - 1).coerceIn(0, nFrames - 1)
                     val rightFrame = cutFrame.coerceIn(0, nFrames - 1)
                     val energy = minOf(frameRms[leftFrame], frameRms[rightFrame])
@@ -185,25 +277,76 @@ object AudioPauseSegmenter {
                     }
                 }
 
-                addTrimmedSegment(curStart, bestCut, frameRms, nFrames, result)
+                buildTrimmedPiece(curStart, bestCut, frameRms, nFrames)?.let { pieces.add(it) }
                 curStart = bestCut
             }
-            if (curStart < regionEnd) {
-                addTrimmedSegment(curStart, regionEnd, frameRms, nFrames, result)
+            if (curStart < region.endSample) {
+                buildTrimmedPiece(curStart, region.endSample, frameRms, nFrames)?.let { pieces.add(it) }
             }
         }
 
-        return result
+        if (pieces.isEmpty()) {
+            return emptyList()
+        }
+
+        val packedSegments = mutableListOf<List<IntRange>>()
+        var currentRanges = mutableListOf<IntRange>()
+        var currentTotalSamples = 0
+        var lastPiece: SegmentPiece? = null
+
+        for (piece in pieces) {
+            val prev = lastPiece
+            if (prev == null) {
+                currentRanges.add(piece.range)
+                currentTotalSamples = piece.sampleCount
+                lastPiece = piece
+                continue
+            }
+
+            val speechGap = piece.speechStartSample - prev.speechEndSample
+            val rangeGap = piece.range.first - (prev.range.last + 1)
+
+            if (speechGap <= INTERNAL_SILENCE_COMPACT_THRESHOLD_SAMPLES && rangeGap >= 0) {
+                val extraSamples = rangeGap + piece.sampleCount
+                if (currentTotalSamples + extraSamples <= HARD_MAX_SAMPLES) {
+                    val lastIdx = currentRanges.lastIndex
+                    currentRanges[lastIdx] = currentRanges[lastIdx].first..piece.range.last
+                    currentTotalSamples += extraSamples
+                    lastPiece = piece
+                } else {
+                    packedSegments.add(currentRanges.toList())
+                    currentRanges = mutableListOf(piece.range)
+                    currentTotalSamples = piece.sampleCount
+                    lastPiece = piece
+                }
+            } else {
+                if (currentTotalSamples + piece.sampleCount <= HARD_MAX_SAMPLES) {
+                    currentRanges.add(piece.range)
+                    currentTotalSamples += piece.sampleCount
+                    lastPiece = piece
+                } else {
+                    packedSegments.add(currentRanges.toList())
+                    currentRanges = mutableListOf(piece.range)
+                    currentTotalSamples = piece.sampleCount
+                    lastPiece = piece
+                }
+            }
+        }
+
+        if (currentRanges.isNotEmpty()) {
+            packedSegments.add(currentRanges.toList())
+        }
+
+        return packedSegments
     }
 
-    private fun addTrimmedSegment(
+    private fun buildTrimmedPiece(
         segStart: Int,
         segEnd: Int,
         frameRms: FloatArray,
         nFrames: Int,
-        out: MutableList<IntRange>,
-    ) {
-        if (segStart >= segEnd) return
+    ): SegmentPiece? {
+        if (segStart >= segEnd) return null
         val firstFrame = (segStart / FRAME_SAMPLES).coerceIn(0, nFrames - 1)
         val lastFrame = ((segEnd - 1) / FRAME_SAMPLES).coerceIn(0, nFrames - 1)
         var firstSpeech = -1
@@ -214,7 +357,7 @@ object AudioPauseSegmenter {
                 lastSpeech = f
             }
         }
-        if (firstSpeech == -1) return
+        if (firstSpeech == -1) return null
 
         val trimmedStart = maxOf(
             segStart,
@@ -224,36 +367,51 @@ object AudioPauseSegmenter {
             segEnd,
             (lastSpeech + 1) * FRAME_SAMPLES + SILENCE_MARGIN_SAMPLES,
         )
-        if (trimmedStart < trimmedEnd) {
-            out.add(trimmedStart until trimmedEnd)
-        }
+        if (trimmedStart >= trimmedEnd) return null
+
+        val speechStartSample = maxOf(trimmedStart, firstSpeech * FRAME_SAMPLES)
+        val speechEndSample = minOf(trimmedEnd, (lastSpeech + 1) * FRAME_SAMPLES)
+        return SegmentPiece(
+            range = trimmedStart until trimmedEnd,
+            speechStartSample = speechStartSample,
+            speechEndSample = speechEndSample,
+        )
     }
 
-    private fun computeFrameRms(file: File, totalSamples: Int): FloatArray {
-        val totalFrames = (totalSamples + FRAME_SAMPLES - 1) / FRAME_SAMPLES
+    private fun computeFrameRms(
+        file: File,
+        startSampleOffset: Int,
+        sampleCount: Int,
+    ): FloatArray {
+        val totalFrames = (sampleCount + FRAME_SAMPLES - 1) / FRAME_SAMPLES
         val frameRms = FloatArray(totalFrames)
         val frameBuffer = ByteArray(FRAME_SAMPLES * 2)
 
-        BufferedInputStream(FileInputStream(file)).use { input ->
-            var remainingSamples = totalSamples
-            for (f in 0 until totalFrames) {
-                val samplesInFrame = minOf(FRAME_SAMPLES, remainingSamples)
-                val bytesToRead = samplesInFrame * 2
-                val bytesRead = readFullyStream(input, frameBuffer, bytesToRead)
-                val actualSamples = bytesRead / 2
-                if (actualSamples <= 0) {
-                    break
+        FileInputStream(file).use { fis ->
+            if (startSampleOffset > 0) {
+                fis.channel.position(startSampleOffset.toLong() * 2L)
+            }
+            BufferedInputStream(fis, RMS_BUFFER_BYTES).use { input ->
+                var remainingSamples = sampleCount
+                for (f in 0 until totalFrames) {
+                    val samplesInFrame = minOf(FRAME_SAMPLES, remainingSamples)
+                    val bytesToRead = samplesInFrame * 2
+                    val bytesRead = readFullyStream(input, frameBuffer, bytesToRead)
+                    val actualSamples = bytesRead / 2
+                    if (actualSamples <= 0) {
+                        break
+                    }
+                    var sumSquares = 0.0
+                    for (i in 0 until actualSamples) {
+                        val low = frameBuffer[i * 2].toInt() and 0xFF
+                        val high = frameBuffer[i * 2 + 1].toInt()
+                        val sample = (high shl 8) or low
+                        val normalized = sample / 32768.0f
+                        sumSquares += (normalized * normalized).toDouble()
+                    }
+                    frameRms[f] = sqrt(sumSquares / actualSamples).toFloat()
+                    remainingSamples -= actualSamples
                 }
-                var sumSquares = 0.0
-                for (i in 0 until actualSamples) {
-                    val low = frameBuffer[i * 2].toInt() and 0xFF
-                    val high = frameBuffer[i * 2 + 1].toInt()
-                    val sample = (high shl 8) or low
-                    val normalized = sample / 32768.0f
-                    sumSquares += (normalized * normalized).toDouble()
-                }
-                frameRms[f] = sqrt(sumSquares / actualSamples).toFloat()
-                remainingSamples -= actualSamples
             }
         }
         return frameRms
@@ -279,3 +437,4 @@ object AudioPauseSegmenter {
         return totalRead
     }
 }
+

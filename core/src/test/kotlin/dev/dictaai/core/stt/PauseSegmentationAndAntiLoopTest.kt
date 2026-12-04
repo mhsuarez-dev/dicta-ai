@@ -27,7 +27,7 @@ class PauseSegmentationAndAntiLoopTest {
     lateinit var tempDir: Path
 
     @Test
-    fun `T2 audio con pausa real divide en 2 segmentos menores o iguales a 480000 y recorta silencios extremos`() {
+    fun `T2 audio con pausa de 1s entre 13s y 13s empaqueta en 1 segmento y 18s+1s+18s divide en 2 segmentos menores o iguales a 480000`() {
         val sampleRate = 16_000
         val leadingSilence = ShortArray(2 * sampleRate) // 2 s
         val speechA = toneSamples(13 * sampleRate, amplitude = 8_000) // 13 s
@@ -36,7 +36,7 @@ class PauseSegmentationAndAntiLoopTest {
         val trailingSilence = ShortArray(2 * sampleRate) // 2 s
 
         val allSamples = leadingSilence + speechA + pauseMid + speechB + trailingSilence
-        val pcmPath = tempDir.resolve("speech_with_pause.pcm")
+        val pcmPath = tempDir.resolve("speech_with_pause_13s.pcm")
         Files.write(pcmPath, toLittleEndianPcm16(allSamples))
 
         assertEquals(480_000, AudioPauseSegmenter.HARD_MAX_SAMPLES)
@@ -46,28 +46,59 @@ class PauseSegmentationAndAntiLoopTest {
         val segments = mutableListOf<FloatArray>()
         val count = AudioPauseSegmenter.readSegments(pcmPath.toString()) { index, total, samples ->
             assertEquals(segments.size, index)
-            assertEquals(2, total)
+            assertEquals(1, total)
             segments.add(samples.copyOf())
             true
         }
 
-        assertEquals(2, count)
-        assertEquals(2, segments.size)
+        assertEquals(1, count)
+        assertEquals(1, segments.size)
 
-        // Margen permitido: 13 s de habla + hasta 250 ms (4000 muestras) + tolerancia de frame (1600 muestras) por extremo
-        val maxAllowedWithTrimmedSilence = (13 * sampleRate) + 2 * (4_000 + 1_600)
-        for (segment in segments) {
+        // Margen permitido: 27 s (13s + 1s + 13s) + hasta 250 ms (4000 muestras) + tolerancia de frame (1600) por extremo
+        val maxAllowedPacked = (27 * sampleRate) + 2 * (4_000 + 1_600)
+        val packed = segments.single()
+        assertTrue(
+            packed.size <= AudioPauseSegmenter.HARD_MAX_SAMPLES,
+            "Segmento empaquetado excede HARD_MAX_SAMPLES: ${packed.size}",
+        )
+        assertTrue(
+            packed.size >= 26 * sampleRate,
+            "Segmento empaquetado recortó habla útil inesperadamente: ${packed.size}",
+        )
+        assertTrue(
+            packed.size <= maxAllowedPacked,
+            "Silencios largos extremos no fueron recortados suficientemente: ${packed.size} > $maxAllowedPacked",
+        )
+
+        // Caso 18s + 1s + 18s -> supera 30 s -> debe dividir en 2 segmentos <= 480_000
+        val speech18A = toneSamples(18 * sampleRate, amplitude = 8_000)
+        val speech18B = toneSamples(18 * sampleRate, amplitude = 8_000)
+        val pcm37sPath = tempDir.resolve("speech_with_pause_18s.pcm")
+        Files.write(pcm37sPath, toLittleEndianPcm16(leadingSilence + speech18A + pauseMid + speech18B + trailingSilence))
+
+        val segments18 = mutableListOf<FloatArray>()
+        val count18 = AudioPauseSegmenter.readSegments(pcm37sPath.toString()) { index, total, samples ->
+            assertEquals(segments18.size, index)
+            assertEquals(2, total)
+            segments18.add(samples.copyOf())
+            true
+        }
+
+        assertEquals(2, count18)
+        assertEquals(2, segments18.size)
+        val maxAllowed18 = (18 * sampleRate) + 2 * (4_000 + 1_600)
+        for (segment in segments18) {
             assertTrue(
                 segment.size <= AudioPauseSegmenter.HARD_MAX_SAMPLES,
                 "Segmento excede HARD_MAX_SAMPLES: ${segment.size}",
             )
             assertTrue(
-                segment.size >= 12 * sampleRate,
+                segment.size >= 17 * sampleRate,
                 "Segmento recortó habla útil inesperadamente: ${segment.size}",
             )
             assertTrue(
-                segment.size <= maxAllowedWithTrimmedSilence,
-                "Silencios largos extremos no fueron recortados suficientemente: ${segment.size} > $maxAllowedWithTrimmedSilence",
+                segment.size <= maxAllowed18,
+                "Silencios largos extremos no fueron recortados: ${segment.size} > $maxAllowed18",
             )
         }
     }

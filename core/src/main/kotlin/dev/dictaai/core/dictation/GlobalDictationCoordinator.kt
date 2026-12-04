@@ -19,6 +19,8 @@ class GlobalDictationCoordinator(
     private val runAsync: (() -> Unit) -> Unit = { it() },
     private val languageProvider: () -> SttLanguageMode = { SttLanguageMode.SPANISH },
     private val onStateChanged: ((FloatingDictationState) -> Unit)? = null,
+    private val onLiveRecordingStarted: ((audioId: String, languageMode: SttLanguageMode) -> Unit)? = null,
+    private val onLiveRecordingStopped: (() -> Unit)? = null,
 ) {
     private val stateLock = Any()
 
@@ -32,6 +34,9 @@ class GlobalDictationCoordinator(
 
     fun onPrimaryTap(): FloatingDictationState {
         var pendingAsyncTask: (() -> Unit)? = null
+        var startedAudioId: String? = null
+        var shouldStopLive = false
+        var shouldCancelLive = false
 
         val immediateState = synchronized(stateLock) {
             when (state) {
@@ -43,21 +48,40 @@ class GlobalDictationCoordinator(
                 is FloatingDictationState.Transcribing -> {
                     sessionGeneration++
                     activeTargetFingerprint = null
+                    shouldStopLive = true
+                    shouldCancelLive = true
                     transcriptionController.cancelTranscription()
                     captureController.discardPending()
                     updateStateLocked(FloatingDictationState.Idle)
                 }
 
                 is FloatingDictationState.Recording -> {
-                    stopRecordingLocked { task -> pendingAsyncTask = task }
+                    stopRecordingLocked(
+                        onLiveOutcome = { stopLive, cancelLive ->
+                            shouldStopLive = stopLive
+                            shouldCancelLive = cancelLive
+                        },
+                        onPendingAsyncTask = { task -> pendingAsyncTask = task },
+                    )
                 }
 
                 FloatingDictationState.Idle -> {
-                    startRecordingLocked()
+                    startRecordingLocked { audioId ->
+                        startedAudioId = audioId
+                    }
                 }
             }
         }
 
+        if (shouldCancelLive) {
+            transcriptionController.cancelLiveSession()
+        }
+        if (shouldStopLive) {
+            onLiveRecordingStopped?.invoke()
+        }
+        startedAudioId?.let { audioId ->
+            onLiveRecordingStarted?.invoke(audioId, languageProvider())
+        }
         pendingAsyncTask?.let { task ->
             runAsync(task)
             return synchronized(stateLock) { state }
@@ -67,14 +91,28 @@ class GlobalDictationCoordinator(
 
     fun onSilenceDetected(): FloatingDictationState {
         var pendingAsyncTask: (() -> Unit)? = null
+        var shouldStopLive = false
+        var shouldCancelLive = false
 
         val immediateState = synchronized(stateLock) {
             if (state !is FloatingDictationState.Recording) {
                 return@synchronized state
             }
-            stopRecordingLocked { task -> pendingAsyncTask = task }
+            stopRecordingLocked(
+                onLiveOutcome = { stopLive, cancelLive ->
+                    shouldStopLive = stopLive
+                    shouldCancelLive = cancelLive
+                },
+                onPendingAsyncTask = { task -> pendingAsyncTask = task },
+            )
         }
 
+        if (shouldCancelLive) {
+            transcriptionController.cancelLiveSession()
+        }
+        if (shouldStopLive) {
+            onLiveRecordingStopped?.invoke()
+        }
         pendingAsyncTask?.let { task ->
             runAsync(task)
             return synchronized(stateLock) { state }
@@ -83,6 +121,7 @@ class GlobalDictationCoordinator(
     }
 
     private fun stopRecordingLocked(
+        onLiveOutcome: (stopLive: Boolean, cancelLive: Boolean) -> Unit,
         onPendingAsyncTask: (() -> Unit) -> Unit,
     ): FloatingDictationState = when (captureController.stop()) {
         is CaptureState.Completed -> {
@@ -90,12 +129,14 @@ class GlobalDictationCoordinator(
             activeTargetFingerprint = null
             if (expectedFingerprint == null) {
                 sessionGeneration++
+                onLiveOutcome(true, true)
                 showNoticeLocked(
                     message = "Foco objetivo perdido; no se pudo transcribir.",
                     isError = true,
                 )
             } else {
                 val token = ++sessionGeneration
+                onLiveOutcome(true, false)
                 updateStateLocked(FloatingDictationState.Transcribing())
                 onPendingAsyncTask { executeTranscription(token, expectedFingerprint) }
                 state
@@ -105,6 +146,7 @@ class GlobalDictationCoordinator(
         is CaptureState.Discarded -> {
             sessionGeneration++
             activeTargetFingerprint = null
+            onLiveOutcome(true, true)
             showNoticeLocked(
                 message = "Dictado muy corto (< 0,5 s); descartado.",
                 isError = true,
@@ -114,6 +156,7 @@ class GlobalDictationCoordinator(
         is CaptureState.Failed -> {
             sessionGeneration++
             activeTargetFingerprint = null
+            onLiveOutcome(true, true)
             showNoticeLocked(
                 message = "Error al detener la captura de audio.",
                 isError = true,
@@ -125,6 +168,8 @@ class GlobalDictationCoordinator(
 
     fun onCaptureTick(elapsedMs: Long): FloatingDictationState {
         var pendingAsyncTask: (() -> Unit)? = null
+        var shouldStopLive = false
+        var shouldCancelLive = false
 
         val immediateState = synchronized(stateLock) {
             if (state !is FloatingDictationState.Recording) {
@@ -145,6 +190,8 @@ class GlobalDictationCoordinator(
                     activeTargetFingerprint = null
                     if (expectedFingerprint == null) {
                         sessionGeneration++
+                        shouldStopLive = true
+                        shouldCancelLive = true
                         captureController.discardPending()
                         showNoticeLocked(
                             message = "Foco objetivo perdido; no se pudo transcribir.",
@@ -152,6 +199,7 @@ class GlobalDictationCoordinator(
                         )
                     } else {
                         val token = ++sessionGeneration
+                        shouldStopLive = true
                         updateStateLocked(FloatingDictationState.Transcribing())
                         pendingAsyncTask = { executeTranscription(token, expectedFingerprint) }
                         state
@@ -161,6 +209,8 @@ class GlobalDictationCoordinator(
                 is CaptureState.Discarded -> {
                     sessionGeneration++
                     activeTargetFingerprint = null
+                    shouldStopLive = true
+                    shouldCancelLive = true
                     val message = if (captureState.reason == DiscardReason.TOO_SHORT) {
                         "Dictado muy corto (< 0,5 s); descartado."
                     } else {
@@ -172,6 +222,8 @@ class GlobalDictationCoordinator(
                 is CaptureState.Failed -> {
                     sessionGeneration++
                     activeTargetFingerprint = null
+                    shouldStopLive = true
+                    shouldCancelLive = true
                     showNoticeLocked(
                         message = "Error durante la grabación.",
                         isError = true,
@@ -181,11 +233,19 @@ class GlobalDictationCoordinator(
                 CaptureState.Idle -> {
                     sessionGeneration++
                     activeTargetFingerprint = null
+                    shouldStopLive = true
+                    shouldCancelLive = true
                     updateStateLocked(FloatingDictationState.Idle)
                 }
             }
         }
 
+        if (shouldCancelLive) {
+            transcriptionController.cancelLiveSession()
+        }
+        if (shouldStopLive) {
+            onLiveRecordingStopped?.invoke()
+        }
         pendingAsyncTask?.let { task ->
             runAsync(task)
             return synchronized(stateLock) { state }
@@ -193,25 +253,35 @@ class GlobalDictationCoordinator(
         return immediateState
     }
 
-    fun onCancelRecording(): FloatingDictationState = synchronized(stateLock) {
-        when (state) {
-            is FloatingDictationState.Recording -> {
-                sessionGeneration++
-                activeTargetFingerprint = null
-                captureController.cancel()
-                updateStateLocked(FloatingDictationState.Idle)
-            }
+    fun onCancelRecording(): FloatingDictationState {
+        var shouldStopAndCancelLive = false
+        val updated = synchronized(stateLock) {
+            when (state) {
+                is FloatingDictationState.Recording -> {
+                    sessionGeneration++
+                    activeTargetFingerprint = null
+                    shouldStopAndCancelLive = true
+                    captureController.cancel()
+                    updateStateLocked(FloatingDictationState.Idle)
+                }
 
-            is FloatingDictationState.Transcribing -> {
-                sessionGeneration++
-                activeTargetFingerprint = null
-                transcriptionController.cancelTranscription()
-                captureController.discardPending()
-                updateStateLocked(FloatingDictationState.Idle)
-            }
+                is FloatingDictationState.Transcribing -> {
+                    sessionGeneration++
+                    activeTargetFingerprint = null
+                    shouldStopAndCancelLive = true
+                    transcriptionController.cancelTranscription()
+                    captureController.discardPending()
+                    updateStateLocked(FloatingDictationState.Idle)
+                }
 
-            else -> state
+                else -> state
+            }
         }
+        if (shouldStopAndCancelLive) {
+            transcriptionController.cancelLiveSession()
+            onLiveRecordingStopped?.invoke()
+        }
+        return updated
     }
 
     fun onDismissNotice(): FloatingDictationState = synchronized(stateLock) {
@@ -223,35 +293,47 @@ class GlobalDictationCoordinator(
         }
     }
 
-    fun onAccessibilityOrOverlayRevoked(): FloatingDictationState = synchronized(stateLock) {
-        when (state) {
-            is FloatingDictationState.Recording -> {
-                sessionGeneration++
-                activeTargetFingerprint = null
-                captureController.cancel()
-                showNoticeLocked(
-                    message = "Permiso de Accesibilidad u Overlay revocado; grabación cancelada.",
-                    isError = true,
-                )
-            }
+    fun onAccessibilityOrOverlayRevoked(): FloatingDictationState {
+        var shouldStopAndCancelLive = false
+        val updated = synchronized(stateLock) {
+            when (state) {
+                is FloatingDictationState.Recording -> {
+                    sessionGeneration++
+                    activeTargetFingerprint = null
+                    shouldStopAndCancelLive = true
+                    captureController.cancel()
+                    showNoticeLocked(
+                        message = "Permiso de Accesibilidad u Overlay revocado; grabación cancelada.",
+                        isError = true,
+                    )
+                }
 
-            is FloatingDictationState.Transcribing -> {
-                sessionGeneration++
-                activeTargetFingerprint = null
-                transcriptionController.cancelTranscription()
-                captureController.discardPending()
-                showNoticeLocked(
-                    message = "Permiso revocado durante la transcripción.",
-                    isError = true,
-                )
-            }
+                is FloatingDictationState.Transcribing -> {
+                    sessionGeneration++
+                    activeTargetFingerprint = null
+                    shouldStopAndCancelLive = true
+                    transcriptionController.cancelTranscription()
+                    captureController.discardPending()
+                    showNoticeLocked(
+                        message = "Permiso revocado durante la transcripción.",
+                        isError = true,
+                    )
+                }
 
-            else -> state
+                else -> state
+            }
         }
+        if (shouldStopAndCancelLive) {
+            transcriptionController.cancelLiveSession()
+            onLiveRecordingStopped?.invoke()
+        }
+        return updated
     }
 
     fun onAudioFocusLost(): FloatingDictationState {
         var pendingAsyncTask: (() -> Unit)? = null
+        var shouldStopLive = false
+        var shouldCancelLive = false
 
         val immediateState = synchronized(stateLock) {
             if (state !is FloatingDictationState.Recording) {
@@ -263,10 +345,13 @@ class GlobalDictationCoordinator(
                     activeTargetFingerprint = null
                     if (expectedFingerprint == null) {
                         sessionGeneration++
+                        shouldStopLive = true
+                        shouldCancelLive = true
                         captureController.discardPending()
                         updateStateLocked(FloatingDictationState.Idle)
                     } else {
                         val token = ++sessionGeneration
+                        shouldStopLive = true
                         updateStateLocked(FloatingDictationState.Transcribing())
                         pendingAsyncTask = { executeTranscription(token, expectedFingerprint) }
                         state
@@ -276,6 +361,8 @@ class GlobalDictationCoordinator(
                 is CaptureState.Discarded -> {
                     sessionGeneration++
                     activeTargetFingerprint = null
+                    shouldStopLive = true
+                    shouldCancelLive = true
                     showNoticeLocked(
                         message = "Foco de audio perdido; dictado corto descartado.",
                         isError = true,
@@ -285,6 +372,8 @@ class GlobalDictationCoordinator(
                 else -> {
                     sessionGeneration++
                     activeTargetFingerprint = null
+                    shouldStopLive = true
+                    shouldCancelLive = true
                     showNoticeLocked(
                         message = "Foco de audio perdido.",
                         isError = true,
@@ -293,6 +382,12 @@ class GlobalDictationCoordinator(
             }
         }
 
+        if (shouldCancelLive) {
+            transcriptionController.cancelLiveSession()
+        }
+        if (shouldStopLive) {
+            onLiveRecordingStopped?.invoke()
+        }
         pendingAsyncTask?.let { task ->
             runAsync(task)
             return synchronized(stateLock) { state }
@@ -300,20 +395,31 @@ class GlobalDictationCoordinator(
         return immediateState
     }
 
-    fun onRecorderError(): FloatingDictationState = synchronized(stateLock) {
-        if (state !is FloatingDictationState.Recording) {
-            return@synchronized state
+    fun onRecorderError(): FloatingDictationState {
+        var shouldStopAndCancelLive = false
+        val updated = synchronized(stateLock) {
+            if (state !is FloatingDictationState.Recording) {
+                return@synchronized state
+            }
+            sessionGeneration++
+            activeTargetFingerprint = null
+            shouldStopAndCancelLive = true
+            captureController.onRecorderError(IllegalStateException("Error de grabación"))
+            showNoticeLocked(
+                message = "Error de grabación; audio efímero borrado.",
+                isError = true,
+            )
         }
-        sessionGeneration++
-        activeTargetFingerprint = null
-        captureController.onRecorderError(IllegalStateException("Error de grabación"))
-        showNoticeLocked(
-            message = "Error de grabación; audio efímero borrado.",
-            isError = true,
-        )
+        if (shouldStopAndCancelLive) {
+            transcriptionController.cancelLiveSession()
+            onLiveRecordingStopped?.invoke()
+        }
+        return updated
     }
 
-    private fun startRecordingLocked(): FloatingDictationState {
+    private fun startRecordingLocked(
+        onStartedAudioId: (String) -> Unit,
+    ): FloatingDictationState {
         val perms = permissionsProvider()
         if (!perms.hasMic) {
             return showNoticeLocked("Falta permiso de micrófono; ábrelo en dicta-ai.", isError = true)
@@ -344,6 +450,7 @@ class GlobalDictationCoordinator(
                 sessionGeneration++
                 noticeGeneration++
                 activeTargetFingerprint = snapshot.fingerprint
+                onStartedAudioId(started.audioId)
                 updateStateLocked(
                     FloatingDictationState.Recording(
                         elapsedMs = 0L,

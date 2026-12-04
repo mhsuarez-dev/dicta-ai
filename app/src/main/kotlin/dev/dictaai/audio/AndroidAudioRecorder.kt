@@ -23,6 +23,7 @@ class AndroidAudioRecorder(
     private val onError: (Throwable) -> Unit = {},
     private val silenceTimeoutMsProvider: () -> Long = { 0L },
     private val onSilenceDetected: () -> Unit = {},
+    private val onPcm16Chunk: (String, ByteArray, Int, Long) -> Unit = { _, _, _, _ -> },
 ) : AudioRecorderPort {
 
     private class RecordingSession(
@@ -129,6 +130,7 @@ class AndroidAudioRecorder(
         val thread = Thread({
             val buffer = ByteArray(bufferSize)
             var silenceNotified = false
+            var totalBytesWritten = 0L
             var pendingError: Throwable? = null
             try {
                 FileOutputStream(handle.absolutePath).use { output ->
@@ -136,6 +138,8 @@ class AndroidAudioRecorder(
                         val read = record.read(buffer, 0, buffer.size)
                         if (read > 0) {
                             output.write(buffer, 0, read)
+                            totalBytesWritten += read
+                            runCatching { onPcm16Chunk(handle.audioId, buffer, read, totalBytesWritten) }
                             if (!silenceNotified &&
                                 endOfSpeechDetector != null &&
                                 endOfSpeechDetector.onPcm16Chunk(buffer, read)

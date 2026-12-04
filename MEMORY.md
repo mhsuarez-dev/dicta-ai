@@ -24,18 +24,18 @@
 | :--- | :--- | :--- |
 | Bloque 1 — Esqueleto Android + núcleo `:core` + historial Local-First + arnés | hecho y probado | `:core:test` + `:app:testDebugUnitTest` + `:app:assembleDebug` + `:app:lintDebug` |
 | Bloque 2 — Captura efímera (5 min) + catálogo STT 100% local + transcripción offline | hecho y probado (2A, 2B y 2C cerradas y revisadas — `APROBADO`, `0 🔴`, `0 🟡`, tag `v0.2.0`) | `tasks/captura-efimera.md`, `tasks/catalogo-stt-local.md`, `tasks/transcripcion-offline-stt.md` (`832cd87`..`011a1c3`) |
-| Bloque 3 — Botón flotante + Accesibilidad (cursor, sin contraseñas, Gboard) + historial | hecho y probado (3–3E revisados — `APROBADO`, `0 🔴`, `0 🟡`) | `tasks/bloque-3-dictado-global/`, `tasks/bloque-3b-ux-flotante-y-paste/`, `tasks/bloque-3c-pegado-largo-y-antibucle/`, `tasks/bloque-3d-velocidad-y-autostop/`, `tasks/bloque-3e-estabilidad-y-cierre/` (`3cff636`..`65891b2`) |
+| Bloque 3 — Botón flotante + Accesibilidad (cursor, sin contraseñas, Gboard) + historial | hecho y probado (3–3F; 3–3E revisados — `APROBADO`, `0 🔴`, `0 🟡`; 3F cerrado en `Guiado`) | `tasks/bloque-3-dictado-global/`, `tasks/bloque-3b-ux-flotante-y-paste/`, `tasks/bloque-3c-pegado-largo-y-antibucle/`, `tasks/bloque-3d-velocidad-y-autostop/`, `tasks/bloque-3e-estabilidad-y-cierre/`, `tasks/bloque-3f-antibucle-y-velocidad-stt.md` |
 | Bloque 4 — Catálogo mini-LLM local (pulido acotado secuencial) | pendiente | `docs/PRD.md` § 5 |
 | Bloque 5 — Conectores BYOK solo pulido LLM (HTTPS estricto + Keystore) | pendiente | `docs/PRD.md` § 5 |
 
 ## Cambios sin Publicar (desde último tag `v0.3.0`)
 
-- Ninguno (tag `v0.3.0` cerrado y publicado).
+- **Bloque 3F (`Guiado`)**: anti-repetición intra-token (`B.C.B.C...`, letras `≥ 4×`) + ecos `2×` de frases largas (`4..12` palabras con tolerancia a palabra funcional), empaquetado de voz `≤ 30 s` con compactación de silencios `> 1 s`, precarga del modelo activo al iniciar grabación y transcripción incremental en vivo por familia con backpressure y guarda de offset byte-exacto.
 
 ## Última Sesión y Próximos Pasos
 
-- **Última sesión** (`2026-12-03`): **Verificación de Correcciones (`/revisar`, `pro`)** sobre Bloque 3E (`42a0fc7..65891b2`) → **`APROBADO`** (`0 🔴`, `0 🟡`; `🟡-A1` confirmado; `153/153` tests en verde).
-- **Siguiente paso**: Validar APK en dispositivo físico (Moonshine largo con botón flotante sobre navegador) y continuar con **Bloque 4** (mini-LLM local).
+- **Última sesión** (`2026-12-03`): **Bloque 3F (`Guiado`)** cerrado y verificado (`:core:test`, `:app:testDebugUnitTest`, `:app:assembleDebug`, `:app:lintDebug`, `verificar-cierre.mjs` → `PASA`).
+- **Siguiente paso**: Probar APK debug actualizado en dispositivo físico (Moonshine y Whisper Base con audios largos) y decidir si ejecutar `/revisar`, publicar (`push`) o avanzar al **Bloque 4** (mini-LLM local).
 
 ## Pendientes de Control
 

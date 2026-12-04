@@ -25,6 +25,9 @@ import dev.dictaai.core.model.DictationEntry
 import dev.dictaai.core.repository.DictationHistoryRepository
 import dev.dictaai.core.stt.DeleteModelResult
 import dev.dictaai.core.stt.DownloadStartResult
+import dev.dictaai.core.stt.LiveChunkConfig
+import dev.dictaai.core.stt.LiveSpeechChunker
+import dev.dictaai.core.stt.ModelInstallStatus
 import dev.dictaai.core.stt.OfflineTranscriptionController
 import dev.dictaai.core.stt.SelectModelResult
 import dev.dictaai.core.stt.SttCatalogController
@@ -45,7 +48,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -155,6 +160,15 @@ object DictaSessionController {
     private const val OVERLAY_PREFS_NAME = "dicta_overlay_prefs"
     private const val KEY_FLOATING_IDLE_OPACITY = "floating_idle_opacity"
     private const val KEY_AUTO_STOP_SILENCE_MS = "auto_stop_silence_ms"
+    private const val MAX_IN_FLIGHT_LIVE_CHUNKS = 2
+
+    private class ActiveLiveChunker(
+        val audioId: String,
+        val chunker: LiveSpeechChunker,
+        val inFlightCount: AtomicInteger = AtomicInteger(0),
+        @Volatile var stopped: Boolean = false,
+        var receivedFirstChunk: Boolean = false,
+    )
 
     private val initLock = Any()
     private val prefsOverrideLock = Any()
@@ -165,6 +179,7 @@ object DictaSessionController {
     private val prefsExecutor = Executors.newSingleThreadExecutor()
     private val progressThrottleNs = TimeUnit.MILLISECONDS.toNanos(150L)
     private val historyReady = CountDownLatch(1)
+    private val activeLiveChunker = AtomicReference<ActiveLiveChunker?>(null)
 
     @Volatile
     private var initialized = false
@@ -240,6 +255,9 @@ object DictaSessionController {
                             globalCoordinator.onAudioFocusLost()
                         } else {
                             val updated = captureController.onAudioFocusLost()
+                            if (updated !is CaptureState.Recording) {
+                                stopLiveChunker(cancelSession = updated !is CaptureState.Completed)
+                            }
                             _uiState.update { state ->
                                 state.copy(
                                     captureState = updated,
@@ -255,6 +273,7 @@ object DictaSessionController {
                             globalCoordinator.onRecorderError()
                         } else {
                             val updated = captureController.onRecorderError(err)
+                            stopLiveChunker(cancelSession = true)
                             _uiState.update { state ->
                                 state.copy(
                                     captureState = updated,
@@ -275,6 +294,9 @@ object DictaSessionController {
                             globalCoordinator.onSilenceDetected()
                         }
                     }
+                },
+                onPcm16Chunk = { audioId, buffer, read, totalBytesWritten ->
+                    feedLiveChunker(audioId, buffer, read, totalBytesWritten)
                 },
             )
             captureController = AudioCaptureController(audioStore, recorder)
@@ -312,6 +334,12 @@ object DictaSessionController {
                             captureState = captureController.state,
                         )
                     }
+                },
+                onLiveRecordingStarted = { audioId, languageMode ->
+                    startLiveSessionAndChunker(audioId, languageMode)
+                },
+                onLiveRecordingStopped = {
+                    stopLiveChunker(cancelSession = false)
                 },
             )
 
@@ -721,6 +749,9 @@ object DictaSessionController {
             return
         }
         val result = captureController.start(hasMicPermission = hasPermission)
+        if (result is CaptureStartResult.Started) {
+            startLiveSessionAndChunker(result.audioId, _uiState.value.languageMode)
+        }
         val note = when (result) {
             is CaptureStartResult.Started -> "Grabando (${result.audioId})"
             CaptureStartResult.AlreadyRecording -> "Ya hay una grabación en curso"
@@ -738,6 +769,7 @@ object DictaSessionController {
     fun stopCapture() {
         if (!initialized) return
         val updated = captureController.stop()
+        stopLiveChunker(cancelSession = updated !is CaptureState.Completed)
         _uiState.update { state ->
             state.copy(
                 captureState = updated,
@@ -749,6 +781,7 @@ object DictaSessionController {
     fun cancelCapture() {
         if (!initialized) return
         val updated = captureController.cancel()
+        stopLiveChunker(cancelSession = true)
         _uiState.update {
             it.copy(
                 captureState = updated,
@@ -760,6 +793,9 @@ object DictaSessionController {
     fun tickCapture(elapsedMs: Long): CaptureState {
         if (!initialized) return _uiState.value.captureState
         val updated = captureController.onTick(elapsedMs)
+        if (updated !is CaptureState.Recording) {
+            stopLiveChunker(cancelSession = updated !is CaptureState.Completed)
+        }
         _uiState.update { state ->
             state.copy(
                 captureState = updated,
@@ -828,6 +864,7 @@ object DictaSessionController {
 
     fun discardPendingCapture() {
         if (!initialized || _uiState.value.isTranscribing) return
+        stopLiveChunker(cancelSession = true)
         val updated = captureController.discardPending()
         _uiState.update {
             it.copy(
@@ -891,10 +928,12 @@ object DictaSessionController {
         when (val current = captureController.state) {
             is CaptureState.Recording -> {
                 captureController.cancel()
+                stopLiveChunker(cancelSession = true)
                 _uiState.update { it.copy(statusNote = null) }
             }
             is CaptureState.Completed -> {
                 if (current.stopReason != StopReason.AUDIO_FOCUS_LOST || isFinishing) {
+                    stopLiveChunker(cancelSession = true)
                     captureController.discardPending()
                     _uiState.update { it.copy(statusNote = null) }
                 }
@@ -909,11 +948,108 @@ object DictaSessionController {
         if (isFloatingSessionActive()) {
             return
         }
+        stopLiveChunker(cancelSession = true)
         captureController.cancel()
         captureController.discardPending()
         transcriptionController.cancelTranscription()
         controlExecutor.execute {
             transcriptionController.unloadEngine()
+        }
+    }
+
+    private fun startLiveSessionAndChunker(
+        audioId: String,
+        languageMode: SttLanguageMode,
+    ) {
+        stopLiveChunker(cancelSession = false)
+
+        val snap = catalogUiState.value.snapshot
+        val cachedFamily = snap.models
+            .firstOrNull { it.spec.id == snap.activeModelId && it.status == ModelInstallStatus.Installed }
+            ?.spec
+            ?.family
+        if (cachedFamily != null) {
+            activeLiveChunker.set(
+                ActiveLiveChunker(
+                    audioId = audioId,
+                    chunker = LiveSpeechChunker(LiveChunkConfig.forFamily(cachedFamily)),
+                ),
+            )
+        }
+
+        transcriptionExecutor.execute {
+            val captureState = captureController.state
+            val stillRelevant = (captureState as? CaptureState.Recording)?.audioId == audioId ||
+                (captureState as? CaptureState.Completed)?.handle?.audioId == audioId
+            if (!stillRelevant) {
+                return@execute
+            }
+            val family = transcriptionController.warmupAndBeginLiveSession(audioId, languageMode)
+            if (family == null) {
+                val current = activeLiveChunker.get()
+                if (current != null && current.audioId == audioId) {
+                    activeLiveChunker.compareAndSet(current, null)
+                }
+            }
+        }
+    }
+
+    private fun stopLiveChunker(cancelSession: Boolean) {
+        val prev = activeLiveChunker.getAndSet(null)
+        if (prev != null) {
+            prev.stopped = true
+        }
+        if (cancelSession) {
+            transcriptionController.cancelLiveSession()
+        }
+    }
+
+    private fun feedLiveChunker(
+        audioId: String,
+        buffer: ByteArray,
+        read: Int,
+        totalBytesWritten: Long,
+    ) {
+        val active = activeLiveChunker.get() ?: return
+        if (active.audioId != audioId || active.stopped) return
+
+        if (!active.receivedFirstChunk) {
+            active.receivedFirstChunk = true
+            if (totalBytesWritten != read.toLong()) {
+                active.stopped = true
+                return
+            }
+        }
+
+        val emitted = active.chunker.onPcm16Chunk(buffer, read)
+        for (chunk in emitted) {
+            if (active.stopped) break
+            if (active.inFlightCount.get() >= MAX_IN_FLIGHT_LIVE_CHUNKS) {
+                active.stopped = true
+                break
+            }
+            active.inFlightCount.incrementAndGet()
+            val samples = chunk.samples
+            val endOffset = chunk.endSampleOffset
+            transcriptionExecutor.execute {
+                try {
+                    val state = captureController.state
+                    val stillSameAudio = (state as? CaptureState.Recording)?.audioId == audioId ||
+                        (state as? CaptureState.Completed)?.handle?.audioId == audioId
+                    if (stillSameAudio) {
+                        val accepted = transcriptionController.submitLiveChunk(
+                            audioId = audioId,
+                            samples = samples,
+                            endSampleOffset = endOffset,
+                        )
+                        if (!accepted) {
+                            active.stopped = true
+                        }
+                    }
+                } finally {
+                    active.inFlightCount.decrementAndGet()
+                }
+            }
         }
     }
 

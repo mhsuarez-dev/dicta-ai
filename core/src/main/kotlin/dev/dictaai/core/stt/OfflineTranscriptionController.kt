@@ -6,6 +6,7 @@ import dev.dictaai.core.model.DictationEntry
 import dev.dictaai.core.repository.DictationHistoryRepository
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 
 class OfflineTranscriptionController(
@@ -22,14 +23,44 @@ class OfflineTranscriptionController(
     private class CancelledAbortException : RuntimeException()
     private class DecodeAbortException : RuntimeException()
 
+    private class LiveSession(
+        val audioId: String,
+        val spec: SttModelSpec,
+        val effectiveLanguage: String,
+    ) {
+        val chunkTexts = mutableListOf<String>()
+        var committedSampleOffset: Int = 0
+
+        @Volatile
+        var cancelled: Boolean = false
+
+        @Volatile
+        var failed: Boolean = false
+
+        @Volatile
+        var backpressureTripped: Boolean = false
+    }
+
+    private data class ResolvedModel(
+        val spec: SttModelSpec,
+        val modelDir: String,
+        val effectiveLanguage: String,
+        val fallbackNotice: String?,
+    )
+
     private val operationLock = ReentrantLock()
     private val stateLock = Any()
+    private val liveLock = Any()
 
     @Volatile
     private var transcribing: Boolean = false
     private var engineLoaded: Boolean = false
     private val cancelRequested = AtomicBoolean(false)
     private val pendingUnload = AtomicBoolean(false)
+    private val queuedLiveChunks = AtomicInteger(0)
+
+    @Volatile
+    private var activeLiveSession: LiveSession? = null
 
     val isBusy: Boolean
         get() = transcribing
@@ -37,6 +68,163 @@ class OfflineTranscriptionController(
     @Volatile
     var state: TranscriptionState = TranscriptionState.Idle
         private set
+
+    fun warmupActiveModel(languageMode: SttLanguageMode = SttLanguageMode.SPANISH): Boolean {
+        if (transcribing || pendingUnload.get()) {
+            return false
+        }
+        if (!operationLock.tryLock()) {
+            return false
+        }
+        return try {
+            if (transcribing || pendingUnload.get()) {
+                return false
+            }
+            val resolved = resolveActiveModel(languageMode) ?: return false
+            try {
+                engine.ensureLoaded(resolved.spec, resolved.modelDir, resolved.effectiveLanguage)
+                engineLoaded = true
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        } finally {
+            operationLock.unlock()
+        }
+    }
+
+    fun beginLiveSession(
+        audioId: String,
+        languageMode: SttLanguageMode = SttLanguageMode.SPANISH,
+    ): SttEngineFamily? {
+        val resolved = resolveActiveModel(languageMode)
+        if (resolved == null) {
+            cancelLiveSession()
+            return null
+        }
+        synchronized(liveLock) {
+            activeLiveSession?.cancelled = true
+            activeLiveSession = LiveSession(
+                audioId = audioId,
+                spec = resolved.spec,
+                effectiveLanguage = resolved.effectiveLanguage,
+            )
+        }
+        return resolved.spec.family
+    }
+
+    fun warmupAndBeginLiveSession(
+        audioId: String,
+        languageMode: SttLanguageMode = SttLanguageMode.SPANISH,
+    ): SttEngineFamily? {
+        val family = beginLiveSession(audioId, languageMode) ?: return null
+        warmupActiveModel(languageMode)
+        return family
+    }
+
+    fun submitLiveChunk(
+        audioId: String,
+        samples: FloatArray,
+        endSampleOffset: Int,
+    ): Boolean {
+        if (samples.isEmpty() || endSampleOffset <= 0 || transcribing) {
+            return false
+        }
+        val session = synchronized(liveLock) { activeLiveSession } ?: return false
+        if (session.audioId != audioId ||
+            session.cancelled ||
+            session.failed ||
+            session.backpressureTripped ||
+            endSampleOffset <= session.committedSampleOffset
+        ) {
+            return false
+        }
+
+        val queued = queuedLiveChunks.incrementAndGet()
+        if (queued > MAX_QUEUED_LIVE_CHUNKS) {
+            session.backpressureTripped = true
+            queuedLiveChunks.decrementAndGet()
+            return false
+        }
+
+        return try {
+            operationLock.lock()
+            try {
+                val isStillValid = synchronized(liveLock) {
+                    activeLiveSession === session &&
+                        !session.cancelled &&
+                        !session.failed &&
+                        !transcribing
+                }
+                if (!isStillValid) {
+                    return false
+                }
+
+                val snapshot = catalogController.snapshot()
+                if (snapshot.activeModelId != session.spec.id) {
+                    synchronized(liveLock) { session.failed = true }
+                    return false
+                }
+                val item = snapshot.models.firstOrNull { it.spec.id == session.spec.id }
+                if (item == null || item.status != ModelInstallStatus.Installed) {
+                    synchronized(liveLock) { session.failed = true }
+                    return false
+                }
+                val modelDir = modelLocator.resolveInstalledDir(session.spec.id) ?: run {
+                    synchronized(liveLock) { session.failed = true }
+                    return false
+                }
+
+                try {
+                    engine.ensureLoaded(session.spec, modelDir, session.effectiveLanguage)
+                    engineLoaded = true
+                } catch (_: Throwable) {
+                    synchronized(liveLock) { session.failed = true }
+                    return false
+                }
+
+                if (session.cancelled) {
+                    return false
+                }
+
+                val decoded = try {
+                    engine.transcribeChunk(samples, EXPECTED_SAMPLE_RATE_HZ)
+                } catch (_: Throwable) {
+                    synchronized(liveLock) { session.failed = true }
+                    return false
+                }
+
+                if (session.cancelled) {
+                    return false
+                }
+
+                val cleaned = WhisperRepetitionCleaner.clean(decoded.trim())
+                synchronized(liveLock) {
+                    if (activeLiveSession !== session || session.cancelled || session.failed) {
+                        return false
+                    }
+                    if (cleaned.isNotEmpty()) {
+                        session.chunkTexts.add(cleaned)
+                    }
+                    if (endSampleOffset > session.committedSampleOffset) {
+                        session.committedSampleOffset = endSampleOffset
+                    }
+                }
+                true
+            } finally {
+                operationLock.unlock()
+            }
+        } finally {
+            queuedLiveChunks.decrementAndGet()
+        }
+    }
+
+    fun cancelLiveSession() {
+        synchronized(liveLock) {
+            activeLiveSession?.cancelled = true
+            activeLiveSession = null
+        }
+    }
 
     fun transcribePending(
         languageMode: SttLanguageMode = SttLanguageMode.SPANISH,
@@ -88,30 +276,59 @@ class OfflineTranscriptionController(
         onProgress: ((completedChunks: Int, totalChunks: Int) -> Unit)?,
     ): TranscriptionOutcome {
         val completed = captureController.state as? CaptureState.Completed
-            ?: return TranscriptionOutcome.NoAudioPending
+            ?: run {
+                cancelLiveSession()
+                return TranscriptionOutcome.NoAudioPending
+            }
 
         val format = completed.handle.format
         if (format.sampleRateHz != EXPECTED_SAMPLE_RATE_HZ ||
             format.channels != EXPECTED_CHANNELS ||
             format.bitsPerSample != EXPECTED_BITS_PER_SAMPLE
         ) {
+            cancelLiveSession()
             return TranscriptionOutcome.Failed(TranscriptionError.INVALID_AUDIO)
         }
 
         val snapshot = catalogController.snapshot()
         val activeModelId = snapshot.activeModelId
-            ?: return TranscriptionOutcome.Failed(TranscriptionError.NO_ACTIVE_MODEL)
+            ?: run {
+                cancelLiveSession()
+                return TranscriptionOutcome.Failed(TranscriptionError.NO_ACTIVE_MODEL)
+            }
 
         val catalogItem = snapshot.models.firstOrNull { it.spec.id == activeModelId }
         if (catalogItem == null || catalogItem.status != ModelInstallStatus.Installed) {
+            cancelLiveSession()
             return TranscriptionOutcome.Failed(TranscriptionError.MODEL_NOT_READY)
         }
 
         val modelDir = modelLocator.resolveInstalledDir(activeModelId)
-            ?: return TranscriptionOutcome.Failed(TranscriptionError.MODEL_NOT_READY)
+            ?: run {
+                cancelLiveSession()
+                return TranscriptionOutcome.Failed(TranscriptionError.MODEL_NOT_READY)
+            }
 
         val spec = catalogItem.spec
         val (effectiveLanguage, fallbackNotice) = resolveLanguage(spec, languageMode)
+
+        val (initialChunks, startSampleOffset) = synchronized(liveLock) {
+            val session = activeLiveSession
+            activeLiveSession = null
+            if (session != null &&
+                !session.cancelled &&
+                !session.failed &&
+                session.audioId == completed.handle.audioId &&
+                session.spec.id == spec.id &&
+                session.effectiveLanguage == effectiveLanguage &&
+                session.committedSampleOffset > 0
+            ) {
+                session.chunkTexts.toList() to session.committedSampleOffset
+            } else {
+                session?.cancelled = true
+                emptyList<String>() to 0
+            }
+        }
 
         state = TranscriptionState.Transcribing(modelId = spec.id)
 
@@ -128,7 +345,7 @@ class OfflineTranscriptionController(
 
         return try {
             captureController.consumeAndDelete { handle ->
-                val chunkTexts = mutableListOf<String>()
+                val chunkTexts = initialChunks.toMutableList()
                 try {
                     val handleChunk: (Int, Int, FloatArray) -> Boolean = { chunkIndex, totalChunks, samples ->
                         if (cancelRequested.get()) {
@@ -161,19 +378,20 @@ class OfflineTranscriptionController(
                         true
                     }
 
-                    if (chunkSamples >= AudioPauseSegmenter.MIN_SEGMENTABLE_CHUNK_SAMPLES) {
-                        AudioPauseSegmenter.readSegments(
-                            pcmPath = handle.absolutePath,
-                            maxSamples = maxSamples,
-                            allowSplitting = true,
-                            onSegment = handleChunk,
-                        )
-                    } else {
+                    if (startSampleOffset == 0 && chunkSamples < AudioPauseSegmenter.MIN_SEGMENTABLE_CHUNK_SAMPLES) {
                         Pcm16ChunkReader.readChunks(
                             pcmPath = handle.absolutePath,
                             chunkSamples = chunkSamples,
                             maxSamples = maxSamples,
                             onChunk = handleChunk,
+                        )
+                    } else {
+                        AudioPauseSegmenter.readSegments(
+                            pcmPath = handle.absolutePath,
+                            maxSamples = maxSamples,
+                            allowSplitting = true,
+                            startSampleOffset = startSampleOffset,
+                            onSegment = handleChunk,
                         )
                     }
                 } catch (e: CancelledAbortException) {
@@ -230,6 +448,7 @@ class OfflineTranscriptionController(
     }
 
     fun unloadEngine(): Boolean {
+        cancelLiveSession()
         synchronized(stateLock) {
             pendingUnload.set(true)
             if (transcribing) {
@@ -262,6 +481,7 @@ class OfflineTranscriptionController(
     }
 
     fun <T> withEngineUnloaded(block: () -> T): T? {
+        cancelLiveSession()
         if (transcribing) {
             return null
         }
@@ -288,6 +508,23 @@ class OfflineTranscriptionController(
         }
     }
 
+    private fun resolveActiveModel(languageMode: SttLanguageMode): ResolvedModel? {
+        val snapshot = catalogController.snapshot()
+        val activeModelId = snapshot.activeModelId ?: return null
+        val catalogItem = snapshot.models.firstOrNull { it.spec.id == activeModelId } ?: return null
+        if (catalogItem.status != ModelInstallStatus.Installed) {
+            return null
+        }
+        val modelDir = modelLocator.resolveInstalledDir(activeModelId) ?: return null
+        val (effectiveLanguage, fallbackNotice) = resolveLanguage(catalogItem.spec, languageMode)
+        return ResolvedModel(
+            spec = catalogItem.spec,
+            modelDir = modelDir,
+            effectiveLanguage = effectiveLanguage,
+            fallbackNotice = fallbackNotice,
+        )
+    }
+
     private fun resolveLanguage(
         spec: SttModelSpec,
         languageMode: SttLanguageMode,
@@ -298,11 +535,13 @@ class OfflineTranscriptionController(
         return languageMode.code to null
     }
 
-    private companion object {
-        const val EXPECTED_SAMPLE_RATE_HZ = 16_000
-        const val EXPECTED_CHANNELS = 1
-        const val EXPECTED_BITS_PER_SAMPLE = 16
-        const val MOONSHINE_ES_FALLBACK_NOTICE =
+    companion object {
+        const val MAX_QUEUED_LIVE_CHUNKS = 2
+        private const val EXPECTED_SAMPLE_RATE_HZ = 16_000
+        private const val EXPECTED_CHANNELS = 1
+        private const val EXPECTED_BITS_PER_SAMPLE = 16
+        private const val MOONSHINE_ES_FALLBACK_NOTICE =
             "Moonshine solo soporta español; transcribiendo en español."
     }
 }
+
