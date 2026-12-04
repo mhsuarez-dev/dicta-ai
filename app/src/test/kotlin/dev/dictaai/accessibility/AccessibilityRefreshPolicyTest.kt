@@ -121,18 +121,100 @@ class AccessibilityRefreshPolicyTest {
         assertEquals(listOf("refresh", "extractRawInfo", "performSetText"), insertAdapter.events)
     }
 
+    @Test
+    fun `T1 misma app con distinto windowId boundsKey y viewId permite pegar e insertar tras refresh`() {
+        val pasteAdapter = FakeFocusedNodeAdapter(
+            refreshResult = true,
+            rawInfo = editableRawInfo(
+                packageName = "com.whatsapp",
+                windowId = 99,
+                viewIdResourceName = "com.whatsapp:id/reply_input",
+                boundsKey = "0,800,1080,1200",
+            ),
+        )
+        assertTrue(
+            AccessibilityNodeActionPolicy.pasteAtCursorWithRefresh(
+                node = pasteAdapter,
+                expected = expectedFingerprint,
+            ),
+        )
+        assertEquals(listOf("refresh", "extractRawInfo", "performPaste"), pasteAdapter.events)
+
+        val insertAdapter = FakeFocusedNodeAdapter(
+            refreshResult = true,
+            rawInfo = editableRawInfo(
+                packageName = "com.whatsapp",
+                windowId = 105,
+                viewIdResourceName = null,
+                boundsKey = "0,900,1080,1400",
+            ),
+        )
+        assertTrue(
+            AccessibilityNodeActionPolicy.insertTextWithRefresh(
+                node = insertAdapter,
+                expected = expectedFingerprint,
+                newText = "Texto en misma app",
+                cursorEnd = 18,
+            ),
+        )
+        assertEquals(listOf("refresh", "extractRawInfo", "performSetText"), insertAdapter.events)
+    }
+
+    @Test
+    fun `T1 cambio de packageName tras refresh bloquea pegar e insertar`() {
+        val pasteOtherApp = FakeFocusedNodeAdapter(
+            refreshResult = true,
+            rawInfo = editableRawInfo(
+                packageName = "org.telegram.messenger",
+                windowId = 1,
+                viewIdResourceName = "org.telegram:id/entry",
+            ),
+        )
+        assertFalse(
+            AccessibilityNodeActionPolicy.pasteAtCursorWithRefresh(
+                node = pasteOtherApp,
+                expected = expectedFingerprint,
+            ),
+        )
+        assertEquals(listOf("refresh", "extractRawInfo"), pasteOtherApp.events)
+        assertEquals(0, pasteOtherApp.pasteCalls)
+
+        val insertOtherApp = FakeFocusedNodeAdapter(
+            refreshResult = true,
+            rawInfo = editableRawInfo(
+                packageName = "org.telegram.messenger",
+                windowId = 1,
+                viewIdResourceName = "org.telegram:id/entry",
+            ),
+        )
+        assertFalse(
+            AccessibilityNodeActionPolicy.insertTextWithRefresh(
+                node = insertOtherApp,
+                expected = expectedFingerprint,
+                newText = "No debe insertarse",
+                cursorEnd = 18,
+            ),
+        )
+        assertEquals(listOf("refresh", "extractRawInfo"), insertOtherApp.events)
+        assertEquals(0, insertOtherApp.setTextCalls)
+    }
+
     private fun editableRawInfo(
         isPassword: Boolean = false,
         inputType: Int = InputType.TYPE_CLASS_TEXT,
+        packageName: String = "com.whatsapp",
+        windowId: Int = 1,
+        viewIdResourceName: String? = "com.whatsapp:id/entry",
+        boundsKey: String = "0,1500,900,1650",
     ): RawNodeInfo = RawNodeInfo(
         isEditable = true,
         isPassword = isPassword,
         inputType = inputType,
-        packageName = "com.whatsapp",
-        windowId = 1,
-        viewIdResourceName = "com.whatsapp:id/entry",
+        packageName = packageName,
+        windowId = windowId,
+        viewIdResourceName = viewIdResourceName,
         className = "android.widget.EditText",
-        boundsKey = "0,1500,900,1650",
+        boundsKey = boundsKey,
         text = "",
         selectionStart = 0,
         selectionEnd = 0,

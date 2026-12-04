@@ -75,8 +75,9 @@ class LiveTranscriptionPipelineTest {
     }
 
     @Test
-    fun `T5 backpressure maximo 2 bloques en vuelo rechaza tercero sin perder cola en disco`() {
+    fun `T4 backpressure maximo 4 bloques en vuelo rechaza quinto sin perder cola en disco`() {
         val sampleRate = 16_000
+        assertEquals(4, OfflineTranscriptionController.MAX_QUEUED_LIVE_CHUNKS)
         val fixture = createFixture(
             installedIds = setOf("whisper-base"),
             activeModelId = "whisper-base",
@@ -84,7 +85,7 @@ class LiveTranscriptionPipelineTest {
 
         val started = fixture.captureController.start(hasMicPermission = true) as CaptureStartResult.Started
         val audioFile = Path.of(fixture.audioStore.resolve(started.audioId).absolutePath)
-        val fullPcm = toneSamples(50 * sampleRate, 8_000) // 50 s continuos
+        val fullPcm = toneSamples(60 * sampleRate, 8_000) // 60 s continuos
         Files.write(audioFile, toLittleEndianPcm16(fullPcm))
 
         fixture.controller.warmupAndBeginLiveSession(started.audioId, SttLanguageMode.SPANISH)
@@ -99,60 +100,158 @@ class LiveTranscriptionPipelineTest {
                     "Bloque uno."
                 }
                 1 -> "Bloque dos."
+                2 -> "Bloque tres."
+                3 -> "Bloque cuatro."
                 else -> "Cola restante."
             }
         }
 
-        val executor = Executors.newFixedThreadPool(3)
+        val executor = Executors.newFixedThreadPool(4)
         try {
             val f1 = executor.submit<Boolean> {
                 fixture.controller.submitLiveChunk(started.audioId, FloatArray(10 * sampleRate) { 0.2f }, 10 * sampleRate)
             }
             assertTrue(firstEntered.await(5, TimeUnit.SECONDS))
 
-            // Segundo bloque entra en espera (total en vuelo = 2)
+            // Bloques 2, 3 y 4 entran en espera (total en vuelo = 4)
+            val queuedStarted = CountDownLatch(3)
             val f2 = executor.submit<Boolean> {
+                queuedStarted.countDown()
                 fixture.controller.submitLiveChunk(started.audioId, FloatArray(10 * sampleRate) { 0.2f }, 20 * sampleRate)
             }
-            // Breve pausa para asegurar que f2 incrementó queuedLiveChunks antes de f3
-            Thread.sleep(50L)
+            val f3 = executor.submit<Boolean> {
+                queuedStarted.countDown()
+                fixture.controller.submitLiveChunk(started.audioId, FloatArray(10 * sampleRate) { 0.2f }, 30 * sampleRate)
+            }
+            val f4 = executor.submit<Boolean> {
+                queuedStarted.countDown()
+                fixture.controller.submitLiveChunk(started.audioId, FloatArray(10 * sampleRate) { 0.2f }, 40 * sampleRate)
+            }
+            assertTrue(queuedStarted.await(5, TimeUnit.SECONDS))
+            Thread.sleep(60L)
 
-            // Tercer bloque excede MAX_QUEUED_LIVE_CHUNKS=2 -> rechazado inmediatamente sin bloquear
-            val f3Accepted = fixture.controller.submitLiveChunk(
+            // Quinto bloque excede MAX_QUEUED_LIVE_CHUNKS=4 -> rechazado inmediatamente sin bloquear
+            val f5Accepted = fixture.controller.submitLiveChunk(
                 started.audioId,
                 FloatArray(10 * sampleRate) { 0.2f },
-                30 * sampleRate,
+                50 * sampleRate,
             )
-            assertFalse(f3Accepted)
+            assertFalse(f5Accepted)
 
             releaseFirst.countDown()
             assertTrue(f1.get(5, TimeUnit.SECONDS))
             assertTrue(f2.get(5, TimeUnit.SECONDS))
+            assertTrue(f3.get(5, TimeUnit.SECONDS))
+            assertTrue(f4.get(5, TimeUnit.SECONDS))
 
-            // Cuarto bloque posterior también se rechaza porque backpressureTripped impide saltarse 20s..30s
+            // Bloque posterior también se rechaza porque backpressureTripped impide saltarse 40s..50s
             assertFalse(
                 fixture.controller.submitLiveChunk(
                     started.audioId,
-                    FloatArray(10 * sampleRate) { 0.2f },
-                    40 * sampleRate,
+                    FloatArray(5 * sampleRate) { 0.2f },
+                    55 * sampleRate,
                 ),
             )
 
-            // Al parar, transcribePending procesa exactamente la cola [20 s .. 50 s] sin huecos
-            fixture.captureController.onTick(50_000L)
+            // Al parar, transcribePending procesa exactamente la cola [40 s .. 60 s] sin huecos
+            fixture.captureController.onTick(60_000L)
             fixture.captureController.stop()
 
             val outcome = fixture.controller.transcribePending(SttLanguageMode.SPANISH)
             assertTrue(outcome is TranscriptionOutcome.Completed)
             val completed = outcome as TranscriptionOutcome.Completed
-            assertTrue(completed.text.startsWith("Bloque uno. Bloque dos. Cola restante."))
-            // Suma de muestras recibidas por cola (~30 s) en <= 2 segmentos (<= 30 s cada uno)
-            val tailSamplesTotal = fixture.engine.recordedChunkLengths.drop(2).sum()
-            assertTrue(tailSamplesTotal >= 29 * sampleRate)
+            assertTrue(completed.text.startsWith("Bloque uno. Bloque dos. Bloque tres. Bloque cuatro. Cola restante."))
+            // Suma de muestras recibidas por cola (~20 s) sin pérdida respecto al último bloque en vivo
+            val tailSamplesTotal = fixture.engine.recordedChunkLengths.drop(4).sum()
+            assertTrue(tailSamplesTotal >= 19 * sampleRate)
         } finally {
             releaseFirst.countDown()
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun `T3 cola final en transcribePending respeta maximo 12 s para Moonshine y 30 s para Whisper`() {
+        val sampleRate = 16_000
+        val continuous25s = toLittleEndianPcm16(toneSamples(25 * sampleRate, 8_000))
+
+        // 1. Moonshine: 25 s continuos sin bloques en vivo previos -> >= 3 segmentos, todos <= 12 s (192_000)
+        val moonshineFixture = createFixture(
+            installedIds = setOf("moonshine-base-es"),
+            activeModelId = "moonshine-base-es",
+        )
+        val sMoonshine = moonshineFixture.captureController.start(hasMicPermission = true) as CaptureStartResult.Started
+        Files.write(Path.of(moonshineFixture.audioStore.resolve(sMoonshine.audioId).absolutePath), continuous25s)
+        moonshineFixture.captureController.onTick(25_000L)
+        moonshineFixture.captureController.stop()
+        repeat(5) { moonshineFixture.engine.chunkResponses.add("Segmento ${it + 1}.") }
+
+        val moonshineOutcome = moonshineFixture.controller.transcribePending(SttLanguageMode.SPANISH)
+        assertTrue(moonshineOutcome is TranscriptionOutcome.Completed)
+        assertTrue(
+            moonshineFixture.engine.recordedChunkLengths.size >= 3,
+            "Moonshine debía dividir 25 s en >= 3 segmentos de <= 12 s, pero tuvo ${moonshineFixture.engine.recordedChunkLengths.size}",
+        )
+        assertTrue(
+            moonshineFixture.engine.recordedChunkLengths.all { it <= 192_000 },
+            "Segmento Moonshine excedió 192_000 muestras: ${moonshineFixture.engine.recordedChunkLengths}",
+        )
+
+        // 2. Whisper: 25 s continuos -> 1 solo segmento de <= 30 s (480_000)
+        val whisperFixture = createFixture(
+            installedIds = setOf("whisper-base"),
+            activeModelId = "whisper-base",
+        )
+        val sWhisper = whisperFixture.captureController.start(hasMicPermission = true) as CaptureStartResult.Started
+        Files.write(Path.of(whisperFixture.audioStore.resolve(sWhisper.audioId).absolutePath), continuous25s)
+        whisperFixture.captureController.onTick(25_000L)
+        whisperFixture.captureController.stop()
+        whisperFixture.engine.chunkResponses.add("Segmento único whisper.")
+
+        val whisperOutcome = whisperFixture.controller.transcribePending(SttLanguageMode.SPANISH)
+        assertTrue(whisperOutcome is TranscriptionOutcome.Completed)
+        assertEquals(1, whisperFixture.engine.recordedChunkLengths.size)
+        assertTrue(whisperFixture.engine.recordedChunkLengths.single() <= 480_000)
+    }
+
+    @Test
+    fun `T5 TranscriptionOutcome Completed reporta liveChunksCount tailChunksCount y finalizeDurationMs`() {
+        val sampleRate = 16_000
+        var currentClock = 1_700_000_000_000L
+        val fixture = createFixture(
+            installedIds = setOf("moonshine-base-es"),
+            activeModelId = "moonshine-base-es",
+            clockMs = { currentClock },
+        )
+
+        val started = fixture.captureController.start(hasMicPermission = true) as CaptureStartResult.Started
+        val audioFile = Path.of(fixture.audioStore.resolve(started.audioId).absolutePath)
+        Files.write(audioFile, toLittleEndianPcm16(toneSamples(20 * sampleRate, 8_000)))
+
+        fixture.controller.warmupAndBeginLiveSession(started.audioId, SttLanguageMode.SPANISH)
+        fixture.engine.onTranscribeChunk = { idx, _ ->
+            when (idx) {
+                0 -> "Primer bloque."
+                1 -> "Segundo bloque."
+                else -> {
+                    currentClock += 1_850L
+                    "Cola final."
+                }
+            }
+        }
+
+        assertTrue(fixture.controller.submitLiveChunk(started.audioId, FloatArray(6 * sampleRate) { 0.25f }, 6 * sampleRate))
+        assertTrue(fixture.controller.submitLiveChunk(started.audioId, FloatArray(7 * sampleRate) { 0.25f }, 13 * sampleRate))
+
+        fixture.captureController.onTick(20_000L)
+        fixture.captureController.stop()
+
+        val outcome = fixture.controller.transcribePending(SttLanguageMode.SPANISH)
+        assertTrue(outcome is TranscriptionOutcome.Completed)
+        val completed = outcome as TranscriptionOutcome.Completed
+        assertEquals(2, completed.liveChunksCount)
+        assertEquals(1, completed.tailChunksCount)
+        assertEquals(1_850L, completed.finalizeDurationMs)
     }
 
     @Test
@@ -243,6 +342,7 @@ class LiveTranscriptionPipelineTest {
     private fun createFixture(
         installedIds: Set<String>,
         activeModelId: String?,
+        clockMs: () -> Long = { 1_700_000_000_000L },
     ): Fixture {
         val audioDir = Files.createDirectory(tempDir.resolve("audio_${System.nanoTime()}"))
         val audioStore = TempFileAudioStore(audioDir)
@@ -264,7 +364,7 @@ class LiveTranscriptionPipelineTest {
             modelLocator = locator,
             engine = engine,
             historyRepository = history,
-            clockMs = { 1_700_000_000_000L },
+            clockMs = clockMs,
         )
         return Fixture(
             audioStore = audioStore,

@@ -55,6 +55,7 @@ class OfflineTranscriptionControllerTest {
                 effectiveLanguageCode = "es",
                 historySaved = true,
                 languageFallbackNotice = null,
+                tailChunksCount = 3,
             ),
             outcome,
         )
@@ -142,6 +143,7 @@ class OfflineTranscriptionControllerTest {
                 effectiveLanguageCode = "es",
                 historySaved = false,
                 languageFallbackNotice = null,
+                tailChunksCount = 1,
             ),
             outcome,
         )

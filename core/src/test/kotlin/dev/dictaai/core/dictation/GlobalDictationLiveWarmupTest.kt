@@ -22,6 +22,7 @@ import dev.dictaai.core.stt.SttLanguageMode
 import dev.dictaai.core.stt.SttModelLocator
 import dev.dictaai.core.stt.SttModelSpec
 import dev.dictaai.core.stt.SttModelStorage
+import dev.dictaai.core.stt.TranscriptionOutcome
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
@@ -162,6 +163,64 @@ class GlobalDictationLiveWarmupTest {
         assertEquals("Dictado limpio", fixture.focusPort.insertCalls.single().newText)
     }
 
+    @Test
+    fun `T5 GlobalDictationCoordinator notifica onTranscriptionCompleted y vuelve directo a Idle al insertar`() {
+        val sampleRate = 16_000
+        var currentClock = 1_700_000_000_000L
+        val fixture = createFixture(clockMs = { currentClock })
+
+        var startedAudioId: String? = null
+        var captured: TranscriptionOutcome.Completed? = null
+        val coordinator = GlobalDictationCoordinator(
+            captureController = fixture.captureController,
+            transcriptionController = fixture.transcriptionController,
+            focusPort = fixture.focusPort,
+            clipboardPort = fixture.clipboardPort,
+            permissionsProvider = { allPermissions() },
+            languageProvider = { SttLanguageMode.SPANISH },
+            onLiveRecordingStarted = { audioId, lang ->
+                startedAudioId = audioId
+                fixture.transcriptionController.warmupAndBeginLiveSession(audioId, lang)
+            },
+            onTranscriptionCompleted = { outcome ->
+                captured = outcome
+            },
+        )
+
+        val recState = coordinator.onPrimaryTap()
+        assertInstanceOf(FloatingDictationState.Recording::class.java, recState)
+        val audioId = checkNotNull(startedAudioId)
+        val audioPath = fixture.recorder.lastAudioPath!!
+        Files.write(audioPath, toLittleEndianPcm16(toneSamples(15 * sampleRate, 8_000)))
+
+        fixture.engine.onTranscribeChunk = { idx, _ ->
+            if (idx == 0) {
+                "Hola mundo"
+            } else {
+                currentClock += 1_250L
+                "desde el overlay"
+            }
+        }
+
+        assertTrue(
+            fixture.transcriptionController.submitLiveChunk(
+                audioId = audioId,
+                samples = FloatArray(10 * sampleRate) { 0.25f },
+                endSampleOffset = 10 * sampleRate,
+            ),
+        )
+
+        coordinator.onCaptureTick(15_000L)
+        val finalState = coordinator.onPrimaryTap()
+
+        assertEquals(FloatingDictationState.Idle, finalState)
+        assertEquals("Hola mundo desde el overlay", fixture.focusPort.insertCalls.single().newText)
+        val outcome = checkNotNull(captured)
+        assertEquals(1, outcome.liveChunksCount)
+        assertEquals(1, outcome.tailChunksCount)
+        assertEquals(1_250L, outcome.finalizeDurationMs)
+    }
+
     private fun allPermissions() = GlobalDictationPermissions(
         hasMic = true,
         hasOverlay = true,
@@ -189,7 +248,9 @@ class GlobalDictationLiveWarmupTest {
         return buffer.array()
     }
 
-    private fun createFixture(): Fixture {
+    private fun createFixture(
+        clockMs: () -> Long = { 1_700_000_000_000L },
+    ): Fixture {
         val audioDir = Files.createDirectory(tempDir.resolve("global_live_${System.nanoTime()}"))
         val audioStore = TempFileAudioStore(audioDir)
         val recorder = FakeAudioRecorderPort(audioStore)
@@ -211,7 +272,7 @@ class GlobalDictationLiveWarmupTest {
             modelLocator = locator,
             engine = engine,
             historyRepository = history,
-            clockMs = { 1_700_000_000_000L },
+            clockMs = clockMs,
         )
         val focusPort = FakeTargetFocusPort(
             TargetFieldSnapshot(
@@ -355,6 +416,7 @@ class GlobalDictationLiveWarmupTest {
     private class FakeSttEngine : SttEnginePort {
         val loadCalls = mutableListOf<String>()
         val chunkResponses = ArrayDeque<String>()
+        var onTranscribeChunk: ((callIndex: Int, samples: FloatArray) -> String)? = null
         var transcribeCalls = 0
 
         override fun ensureLoaded(spec: SttModelSpec, modelDir: String, languageCode: String) {
@@ -363,7 +425,8 @@ class GlobalDictationLiveWarmupTest {
 
         override fun transcribeChunk(samples: FloatArray, sampleRateHz: Int): String {
             assertEquals(16_000, sampleRateHz)
-            transcribeCalls++
+            val index = transcribeCalls++
+            onTranscribeChunk?.let { return it(index, samples) }
             return if (chunkResponses.isEmpty()) "" else chunkResponses.removeFirst()
         }
 

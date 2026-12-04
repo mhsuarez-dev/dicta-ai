@@ -144,8 +144,8 @@ class GlobalDictationCoordinatorTest {
     }
 
     @Test
-    fun `T5 cambio de app o cambio de campo sin viewId no inyecta guarda historial y muestra aviso`() {
-        // Caso 1: Cambio de paquete de app durante transcripción
+    fun `T1 misma app permite insertar aunque cambie campo o windowId pero bloquea otra app y campos sensibles`() {
+        // Caso 1: Cambio de paquete de app durante transcripción -> bloquea inserción y portapapeles
         val appChangeFixture = createFixture(
             initialFocus = TargetFieldSnapshot(
                 isEditable = true,
@@ -169,38 +169,80 @@ class GlobalDictationCoordinatorTest {
         val appChangedState = appChangeFixture.coordinator.onPrimaryTap()
 
         val appNotice = assertInstanceOf(FloatingDictationState.Notice::class.java, appChangedState)
-        assertTrue(appNotice.message.isNotBlank())
+        assertEquals("Cambio de pantalla; guardado en historial.", appNotice.message)
         assertTrue(appChangeFixture.focusPort.insertCalls.isEmpty())
         assertTrue(appChangeFixture.clipboardPort.copyCalls.isEmpty())
         assertEquals(1, appChangeFixture.history.listAll().size)
         assertEquals("Mensaje importante", appChangeFixture.history.listAll().single().finalText)
 
-        // Caso 2: Misma app pero distinto campo SIN viewId (className + boundsKey distintos)
-        val noViewIdFixture = createFixture(
+        // Caso 2: Misma app (com.example.mail) con cambio de windowId, boundsKey y fieldKey -> SÍ permite insertar y vuelve a Idle
+        val sameAppFixture = createFixture(
             initialFocus = TargetFieldSnapshot(
                 isEditable = true,
                 isSensitive = false,
                 fingerprint = TargetFieldFingerprint("com.example.mail", 7, "android.widget.EditText@0,100,1080,220"),
             ),
         )
-        noViewIdFixture.engine.onTranscribeChunk = { _, _ ->
-            noViewIdFixture.focusPort.currentSnapshot = TargetFieldSnapshot(
+        sameAppFixture.engine.onTranscribeChunk = { _, _ ->
+            sameAppFixture.focusPort.currentSnapshot = TargetFieldSnapshot(
                 isEditable = true,
                 isSensitive = false,
-                fingerprint = TargetFieldFingerprint("com.example.mail", 7, "android.widget.EditText@0,260,1080,800"),
+                fingerprint = TargetFieldFingerprint("com.example.mail", 9, "com.example.mail:id/body@0,260,1080,800"),
             )
             "Cuerpo del correo"
         }
 
-        noViewIdFixture.coordinator.onPrimaryTap()
-        noViewIdFixture.coordinator.onCaptureTick(1_000L)
-        val fieldChangedState = noViewIdFixture.coordinator.onPrimaryTap()
+        sameAppFixture.coordinator.onPrimaryTap()
+        sameAppFixture.coordinator.onCaptureTick(1_000L)
+        val sameAppState = sameAppFixture.coordinator.onPrimaryTap()
 
-        assertInstanceOf(FloatingDictationState.Notice::class.java, fieldChangedState)
-        assertTrue(noViewIdFixture.focusPort.insertCalls.isEmpty())
-        assertTrue(noViewIdFixture.clipboardPort.copyCalls.isEmpty())
-        assertEquals(1, noViewIdFixture.history.listAll().size)
-        assertEquals("Cuerpo del correo", noViewIdFixture.history.listAll().single().finalText)
+        assertEquals(FloatingDictationState.Idle, sameAppState)
+        assertEquals(1, sameAppFixture.focusPort.insertCalls.size)
+        assertEquals("Cuerpo del correo", sameAppFixture.focusPort.insertCalls.single().newText)
+        assertTrue(sameAppFixture.clipboardPort.copyCalls.isEmpty())
+        assertEquals(1, sameAppFixture.history.listAll().size)
+        assertEquals("Cuerpo del correo", sameAppFixture.history.listAll().single().finalText)
+
+        // Caso 3: Misma app pero muta a isSensitive = true -> bloquea inserción y portapapeles, guarda historial
+        val sensitiveFixture = createFixture(
+            initialFocus = TargetFieldSnapshot(
+                isEditable = true,
+                isSensitive = false,
+                fingerprint = TargetFieldFingerprint("com.example.mail", 7, "com.example.mail:id/search"),
+            ),
+        )
+        sensitiveFixture.engine.onTranscribeChunk = { _, _ ->
+            sensitiveFixture.focusPort.currentSnapshot = TargetFieldSnapshot(
+                isEditable = true,
+                isSensitive = true,
+                fingerprint = TargetFieldFingerprint("com.example.mail", 7, "com.example.mail:id/password"),
+            )
+            "clave secreta"
+        }
+
+        sensitiveFixture.coordinator.onPrimaryTap()
+        sensitiveFixture.coordinator.onCaptureTick(1_000L)
+        val sensitiveState = sensitiveFixture.coordinator.onPrimaryTap()
+
+        val sensitiveNotice = assertInstanceOf(FloatingDictationState.Notice::class.java, sensitiveState)
+        assertEquals("Cambio de pantalla; guardado en historial.", sensitiveNotice.message)
+        assertTrue(sensitiveFixture.focusPort.insertCalls.isEmpty())
+        assertTrue(sensitiveFixture.clipboardPort.copyCalls.isEmpty())
+        assertEquals(1, sensitiveFixture.history.listAll().size)
+    }
+
+    @Test
+    fun `T1 TargetFieldFingerprint isSameTargetApp compara packageName no vacio e ignora windowId y fieldKey`() {
+        val initial = TargetFieldFingerprint("com.example.mail", 1, "com.example.mail:id/subject")
+        val sameAppDifferentField = TargetFieldFingerprint("com.example.mail", 42, "android.widget.EditText@0,300,1080,900")
+        val otherApp = TargetFieldFingerprint("org.telegram.messenger", 1, "com.example.mail:id/subject")
+        val blankApp = TargetFieldFingerprint("", 1, "id/a")
+        val anotherBlankApp = TargetFieldFingerprint("", 1, "id/a")
+
+        assertTrue(initial.isSameTargetApp(sameAppDifferentField))
+        assertFalse(initial.isSameTargetApp(otherApp))
+        assertFalse(blankApp.isSameTargetApp(anotherBlankApp))
+        assertFalse(initial.isSameTargetApp(blankApp))
     }
 
     @Test
